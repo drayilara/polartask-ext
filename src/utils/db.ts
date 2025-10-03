@@ -1,0 +1,331 @@
+// src/utils/db.ts
+import type { User } from "firebase/auth"
+import {
+  arrayUnion,
+  collection,
+  doc,
+  addDoc,
+  getDoc,
+  getDocs,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  where,
+  writeBatch,
+  type Firestore
+} from "firebase/firestore"
+import { db } from "./firebase"
+
+// -----------------
+// Types
+// -----------------
+export type InviteFailureCode =
+  | "INVITE_NOT_FOUND"
+  | "INVITE_EMAIL_MISMATCH"
+  | "INVITE_EXPIRED"
+  | "WORKSPACE_NOT_FOUND"
+  | "ALREADY_MEMBER"
+  | "INTERNAL"
+
+export type InviteFailure = {
+  inviteId: string
+  code: InviteFailureCode
+  message: string
+  workspaceId?: string | null
+  expectedEmail?: string
+  inviterEmail?: string
+}
+
+export type ClaimInviteResultOk = { ok: true; workspaceId: string }
+
+export type ClaimInviteResultErr = {
+  ok: false
+  code: InviteFailureCode
+  message: string
+  workspaceId?: string | null
+  expectedEmail?: string
+  inviterEmail?: string
+}
+
+export type ClaimInviteResult = ClaimInviteResultOk | ClaimInviteResultErr
+
+// -----------------
+// Workspaces
+// -----------------
+export async function ensurePrimaryWorkspace(db: Firestore, user: User): Promise<string> {
+  const userRef = doc(db, "users", user.uid)
+  const userSnap = await getDoc(userRef)
+  const u = userSnap.exists() ? (userSnap.data() as any) : {}
+
+  if (u?.defaultWorkspaceId && u?.activeWorkspaceId) {
+    return u.defaultWorkspaceId as string
+  }
+
+  const wsRef = doc(collection(db, "workspaces"))
+  const workspaceId = wsRef.id
+
+  const batch = writeBatch(db)
+
+  batch.set(wsRef, {
+    id: workspaceId,
+    name: "Untitled Workspace",
+    ownerUid: user.uid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  })
+
+  batch.set(doc(db, `workspaces/${workspaceId}/members/${user.uid}`), {
+    userId: user.uid,
+    role: "owner",
+    joinedAt: serverTimestamp()
+  })
+
+  batch.set(doc(db, "memberships", `${workspaceId}_${user.uid}`), {
+    workspaceId,
+    userId: user.uid,
+    role: "owner",
+    joinedAt: serverTimestamp()
+  })
+
+  batch.set(
+    userRef,
+    {
+      uid: user.uid,
+      email: user.email ?? null,
+      displayName: user.displayName ?? null,
+      photoURL: user.photoURL ?? null,
+      defaultWorkspaceId: workspaceId,
+      activeWorkspaceId: workspaceId,
+      workspaceIds: arrayUnion(workspaceId),
+      createdAt: u?.createdAt ?? serverTimestamp(),
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  )
+
+  await batch.commit()
+  return workspaceId
+}
+
+export async function setActiveWorkspaceForUser(
+  db: Firestore,
+  uid: string,
+  workspaceId: string,
+  opts: { alsoDefaultIfMissing?: boolean } = {}
+): Promise<void> {
+  const patch: any = {
+    activeWorkspaceId: workspaceId,
+    updatedAt: serverTimestamp()
+  }
+
+  if (opts.alsoDefaultIfMissing) {
+    const snap = await getDoc(doc(db, "users", uid))
+    const hasDefault = snap.exists() && (snap.data() as any)?.defaultWorkspaceId
+    if (!hasDefault) patch.defaultWorkspaceId = workspaceId
+  }
+
+  await setDoc(doc(db, "users", uid), patch, { merge: true })
+}
+
+// -----------------
+// Targeted invite claim (claim exactly one workspace via link)
+// -----------------
+export async function claimInviteForContext(
+  db: Firestore,
+  user: User,
+  ctx: { inviteId?: string | null; workspaceId?: string | null }
+): Promise<ClaimInviteResult> {
+  const email = (user.email ?? "").toLowerCase()
+  if (!email) return { ok: false, code: "INTERNAL", message: "No email on account." }
+
+  type SnapLite = { id: string; data: () => any; ref: any } | null
+  let inviteSnap: SnapLite = null
+
+  if (ctx.inviteId) {
+    const ref = doc(db, "invites", ctx.inviteId)
+    const snap = await getDoc(ref)
+    if (!snap.exists()) {
+      return { ok: false, code: "INVITE_NOT_FOUND", message: "Invite not found." }
+    }
+    inviteSnap = { id: snap.id, data: () => snap.data(), ref: snap.ref }
+  }
+
+  if (!inviteSnap && ctx.workspaceId) {
+    const snaps = await getDocs(
+      query(
+        collection(db, "invites"),
+        where("email", "==", email),
+        where("workspaceId", "==", ctx.workspaceId)
+      )
+    )
+    inviteSnap = snaps.docs[0] ? { id: snaps.docs[0].id, data: () => snaps.docs[0].data(), ref: snaps.docs[0].ref } : null
+  }
+
+  if (!inviteSnap) {
+    return { ok: false, code: "INVITE_NOT_FOUND", message: "No matching invite for this link." }
+  }
+
+  const inv = inviteSnap.data() as any
+  const inviteEmail: string = (inv.email ?? "").toLowerCase()
+  const inviterEmail: string | undefined = inv.inviterEmail
+  const wsId: string = String(inv.workspaceId)
+  const role: string = inv.role ?? "member"
+  const status: string = inv.status ?? "pending"
+  const expiresAt: Timestamp | null = inv.expiresAt ?? null
+
+  if (inviteEmail !== email) {
+    return {
+      ok: false,
+      code: "INVITE_EMAIL_MISMATCH",
+      message: "Sign in with the invited email.",
+      expectedEmail: inviteEmail,
+      inviterEmail,
+      workspaceId: wsId
+    }
+  }
+
+  if (status !== "pending") {
+    return {
+      ok: false,
+      code: "INVITE_NOT_FOUND",
+      message: `Invite is ${status}.`,
+      expectedEmail: inviteEmail,
+      inviterEmail,
+      workspaceId: wsId
+    }
+  }
+
+  // hard fail AND delete expired invites
+  if (expiresAt && expiresAt.toMillis() < Date.now()) {
+    try {
+      await writeBatch(db).delete(inviteSnap.ref).commit()
+    } catch { /* best-effort delete */ }
+    return {
+      ok: false,
+      code: "INVITE_EXPIRED",
+      message: "Invite link has expired. Ask the admin to resend.",
+      expectedEmail: inviteEmail,
+      inviterEmail,
+      workspaceId: wsId
+    }
+  }
+
+  const wsRef = doc(db, "workspaces", wsId)
+  const wsSnap = await getDoc(wsRef)
+  if (!wsSnap.exists()) {
+    try {
+      await writeBatch(db).delete(inviteSnap.ref).commit()
+    } catch {}
+    return {
+      ok: false,
+      code: "WORKSPACE_NOT_FOUND",
+      message: "Workspace no longer exists.",
+      expectedEmail: inviteEmail,
+      inviterEmail,
+      workspaceId: wsId
+    }
+  }
+
+  const flatRef = doc(db, "memberships", `${wsId}_${user.uid}`)
+  const flatSnap = await getDoc(flatRef)
+  if (flatSnap.exists()) {
+    writeBatch(db).delete(inviteSnap.ref).commit().catch(() => {})
+    return { ok: true, workspaceId: wsId }
+  }
+
+  // happy path
+  const batch = writeBatch(db)
+  batch.set(doc(db, `workspaces/${wsId}/members/${user.uid}`), {
+    userId: user.uid,
+    role,
+    joinedAt: serverTimestamp()
+  })
+  batch.set(flatRef, {
+    workspaceId: wsId,
+    userId: user.uid,
+    role,
+    joinedAt: serverTimestamp()
+  })
+  batch.set(
+    doc(db, "users", user.uid),
+    {
+      workspaceIds: arrayUnion(wsId),
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  )
+  batch.delete(inviteSnap.ref)
+  await batch.commit()
+
+  return { ok: true, workspaceId: wsId }
+}
+
+// -----------------
+// Notifications (non-blocking logging)
+// -----------------
+export async function logInviteFailure(
+  db: Firestore,
+  uid: string,
+  failure: {
+    code: InviteFailureCode
+    message: string
+    inviteId?: string | null
+    workspaceId?: string | null
+    inviterEmail?: string
+  }
+): Promise<void> {
+  await setDoc(
+    doc(collection(db, `users/${uid}/notifications`)),
+    {
+      type: "invite_failure",
+      code: failure.code,
+      message: failure.message,
+      inviteId: failure.inviteId ?? null,
+      workspaceId: failure.workspaceId ?? null,
+      inviterEmail: failure.inviterEmail ?? null,
+      createdAt: serverTimestamp(),
+      read: false
+    }
+  )
+}
+
+
+
+type CreateInviteArgs = {
+  workspaceId: string
+  workspaceName?: string | null
+  inviterName?: string | null
+  inviterEmail?: string | null
+  email: string
+  role?: "member" | "admin"
+}
+
+export const normEmail = (e: string) => String(e || "").trim().toLowerCase()
+
+export async function createInviteInDb({
+  workspaceId,
+  workspaceName = null,
+  inviterName = null,
+  inviterEmail = null,
+  email,
+  role = "member"
+}: CreateInviteArgs) {
+  const expiresAt = Timestamp.fromDate(
+    new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+  )
+
+  const docRef = await addDoc(collection(db, "invites"), {
+    workspaceId,
+    workspaceName,
+    inviterName,
+    inviterEmail,
+    email,
+    role,
+    status: "pending",
+    createdAt: serverTimestamp(),
+    expiresAt
+  })
+
+  return docRef.id // <- inviteId
+}
