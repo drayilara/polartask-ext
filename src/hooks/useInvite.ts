@@ -58,12 +58,15 @@ export function useInvite() {
 
       try {
         const results: PerInviteResult[] = []
+        const invitesToSend: any[] = []
 
-        for (const email of items) {
-          console.log(`[useInvite] 📧 Processing invite for: ${email}`)
+        // Step 1: Create all invite docs in Firestore
+        console.log(`[useInvite] Creating ${items.length} invite docs in Firestore...`)
+        for (let i = 0; i < items.length; i++) {
+          const email = items[i]
+          console.log(`[useInvite] 📧 Processing invite ${i + 1}/${items.length} for: ${email}`)
+
           try {
-            // 1) Create invite in DB
-            console.log("[useInvite] → Creating invite doc in Firestore…")
             const inviteId = await createInviteInDb({
               workspaceId,
               workspaceName,
@@ -72,50 +75,20 @@ export function useInvite() {
               email,
               role,
             })
-            console.log("[useInvite] ✔ Invite created:", inviteId)
+            console.log(`[useInvite] ✔ Invite created: ${inviteId}`)
 
-            // 2) Ask background to send email
-            console.log("[useInvite] → Sending SEND_EMAIL message to background", {
-              inviteId,
+            // Queue for batch sending
+            invitesToSend.push({
               email,
+              inviteId,
+              workspaceId,
+              workspaceName,
+              inviterName,
+              inviterEmail,
+              role,
             })
-            
-            const resp = await chrome.runtime.sendMessage({
-              type: "SEND_EMAIL",
-              payload: {
-                inviteId,
-                workspaceId,
-                workspaceName,
-                inviterName,
-                inviterEmail,
-                role,
-                email,
-              },
-            })
-
-            console.log("[useInvite] ← Background response:", resp)
-
-            if (resp?.ok) {
-              results.push({
-                email,
-                ok: true,
-                inviteId,
-                emailId: resp?.emailId ?? null,
-                inviteUrl: `https://mail.google.com/mail/u/0/#polartask?inviteId=${inviteId}&workspaceId=${workspaceId}`,
-              })
-              console.log(`[useInvite] ✅ Invite success for ${email}`)
-            } else {
-              results.push({
-                email,
-                ok: false,
-                inviteId,
-                inviteUrl: `https://mail.google.com/mail/u/0/#polartask?inviteId=${inviteId}&workspaceId=${workspaceId}`,
-                error: resp?.error || "Failed to send invite email.",
-              })
-              console.warn(`[useInvite] ❌ Invite failed for ${email}`, resp?.error)
-            }
           } catch (e: any) {
-            console.error("[useInvite] ✖ Error during invite processing:", {
+            console.error("[useInvite] ✖ Error creating invite:", {
               email,
               error: e?.message || e,
             })
@@ -123,6 +96,73 @@ export function useInvite() {
               email,
               ok: false,
               error: e?.message || "Failed to create invite.",
+            })
+          }
+        }
+
+        // Step 2: Send all emails in a single batch request
+        if (invitesToSend.length > 0) {
+          console.log(`[useInvite] → Sending batch of ${invitesToSend.length} emails to background`)
+
+          try {
+            const resp = await chrome.runtime.sendMessage({
+              type: "SEND_BATCH_EMAIL",
+              payload: {
+                invites: invitesToSend,
+              },
+            })
+
+            console.log("[useInvite] ← Batch response:", resp)
+
+            if (resp?.ok) {
+              // Match results to invites
+              invitesToSend.forEach((invite, idx) => {
+                const emailId = resp.data?.[idx]?.id ?? null
+                const error = resp.errors?.find((e: any) => e.index === idx)
+
+                if (error) {
+                  results.push({
+                    email: invite.email,
+                    ok: false,
+                    inviteId: invite.inviteId,
+                    inviteUrl: `https://mail.google.com/mail/u/#polartask?inviteId=${invite.inviteId}&workspaceId=${workspaceId}`,
+                    error: error.message || "Failed to send invite email.",
+                  })
+                  console.warn(`[useInvite] ❌ Invite failed for ${invite.email}`, error.message)
+                } else {
+                  results.push({
+                    email: invite.email,
+                    ok: true,
+                    inviteId: invite.inviteId,
+                    emailId,
+                    inviteUrl: `https://mail.google.com/mail/u/#polartask?inviteId=${invite.inviteId}&workspaceId=${workspaceId}`,
+                  })
+                  console.log(`[useInvite] ✅ Invite success for ${invite.email}`)
+                }
+              })
+            } else {
+              // All failed
+              invitesToSend.forEach((invite) => {
+                results.push({
+                  email: invite.email,
+                  ok: false,
+                  inviteId: invite.inviteId,
+                  inviteUrl: `https://mail.google.com/mail/u/#polartask?inviteId=${invite.inviteId}&workspaceId=${workspaceId}`,
+                  error: resp?.error || "Failed to send batch.",
+                })
+              })
+            }
+          } catch (e: any) {
+            console.error("[useInvite] ✖ Batch send failed:", e?.message || e)
+            // Mark all as failed
+            invitesToSend.forEach((invite) => {
+              results.push({
+                email: invite.email,
+                ok: false,
+                inviteId: invite.inviteId,
+                inviteUrl: `https://mail.google.com/mail/u/#polartask?inviteId=${invite.inviteId}&workspaceId=${workspaceId}`,
+                error: e?.message || "Failed to send batch.",
+              })
             })
           }
         }

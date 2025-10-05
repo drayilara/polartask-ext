@@ -1,5 +1,7 @@
 import { inviteEmailHtml } from "~/utils/inviteEmailHtml"
-import { sendMail } from "~/utils/sendMail"
+import { taskAssignmentEmailHtml, taskCompletionEmailHtml, taskUpdateEmailHtml } from "~/utils/taskAssignmentEmailHtml"
+import { sendMail, sendBatchMail } from "~/utils/sendMail"
+import { checkDueSoonTasks, checkOverdueTasks } from "~/utils/dueDateChecker"
 
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -54,7 +56,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           const { inviteId, workspaceId, workspaceName, inviterName, inviterEmail, email } = msg.payload
 
           const subject = `You've been invited to PolarTask ${workspaceName ? ` – ${workspaceName}` : ""}`
-          const url = `https://mail.google.com/mail/u/0/#polartask?inviteId=${inviteId}&workspaceId=${workspaceId}`
+          const url = `https://mail.google.com/mail/u/#polartask?inviteId=${inviteId}&workspaceId=${workspaceId}`
           const html = inviteEmailHtml({ inviterName, inviterEmail, workspaceName, url })
 
           console.log("[BG] About to send email:", { to: email, subject })
@@ -70,7 +72,199 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       })()
       return true
 
+    case "SEND_BATCH_EMAIL":
+      console.log("[BG] SEND_BATCH_EMAIL message received:", msg.payload)
+
+      ;(async () => {
+        try {
+          const { invites } = msg.payload
+
+          if (!invites || invites.length === 0) {
+            sendResponse({ ok: false, error: "No invites provided" })
+            return
+          }
+
+          console.log(`[BG] Sending batch of ${invites.length} invites`)
+
+          // Prepare batch emails
+          const emails = invites.map((invite: any) => {
+            const subject = `You've been invited to PolarTask ${invite.workspaceName ? ` – ${invite.workspaceName}` : ""}`
+            const url = `https://mail.google.com/mail/u/#polartask?inviteId=${invite.inviteId}&workspaceId=${invite.workspaceId}`
+            const html = inviteEmailHtml({
+              inviterName: invite.inviterName,
+              inviterEmail: invite.inviterEmail,
+              workspaceName: invite.workspaceName,
+              url,
+            })
+
+            return {
+              to: invite.email,
+              subject,
+              html,
+            }
+          })
+
+          const result = await sendBatchMail(emails)
+
+          console.log("[BG] Batch send success:", result)
+          sendResponse({
+            ok: true,
+            data: result.data,
+            errors: result.errors,
+            sent: result.data?.length ?? 0,
+            failed: result.errors?.length ?? 0,
+          })
+        } catch (e: any) {
+          console.error("[BG] SEND_BATCH_EMAIL failed:", e?.message || e)
+          sendResponse({ ok: false, error: e?.message || "Failed to send batch" })
+        }
+      })()
+      return true
+
+    case "SEND_TASK_NOTIFICATION":
+      console.log("[BG] SEND_TASK_NOTIFICATION message received:", msg.payload)
+
+      ;(async () => {
+        try {
+          const { recipientEmail, assignerName, taskTitle, taskDescription, priority, dueDate, notificationType } = msg.payload
+
+          const isAssigned = notificationType === "assigned"
+          const subject = isAssigned
+            ? `You've been assigned to "${taskTitle}"`
+            : `You've been removed from "${taskTitle}"`
+
+          const html = taskAssignmentEmailHtml({
+            assignerName,
+            taskTitle,
+            taskDescription,
+            priority,
+            dueDate,
+            notificationType,
+          })
+
+          console.log("[BG] About to send task notification:", { to: recipientEmail, subject, notificationType })
+
+          const data = await sendMail({ to: recipientEmail, subject, html })
+
+          console.log("[BG] Task notification sent successfully:", data)
+          sendResponse({ ok: true, emailId: data?.id ?? null })
+        } catch (e: any) {
+          console.error("[BG] SEND_TASK_NOTIFICATION failed:", e?.message || e)
+          sendResponse({ ok: false, error: e?.message || "Failed to send task notification" })
+        }
+      })()
+      return true
+
+    case "SEND_TASK_COMPLETION_NOTIFICATION":
+      console.log("[BG] SEND_TASK_COMPLETION_NOTIFICATION message received:", msg.payload)
+
+      ;(async () => {
+        try {
+          const { recipientEmail, completerName, taskTitle, taskDescription, priority, recipientType } = msg.payload
+
+          const subject = `Task completed: "${taskTitle}"`
+
+          const html = taskCompletionEmailHtml({
+            completerName,
+            taskTitle,
+            taskDescription,
+            priority,
+            recipientType,
+          })
+
+          console.log("[BG] About to send completion notification:", { to: recipientEmail, subject, recipientType })
+
+          const data = await sendMail({ to: recipientEmail, subject, html })
+
+          console.log("[BG] Completion notification sent successfully:", data)
+          sendResponse({ ok: true, emailId: data?.id ?? null })
+        } catch (e: any) {
+          console.error("[BG] SEND_TASK_COMPLETION_NOTIFICATION failed:", e?.message || e)
+          sendResponse({ ok: false, error: e?.message || "Failed to send completion notification" })
+        }
+      })()
+      return true
+
+    case "SEND_TASK_UPDATE_NOTIFICATION":
+      console.log("[BG] SEND_TASK_UPDATE_NOTIFICATION message received:", msg.payload)
+
+      ;(async () => {
+        try {
+          const { recipientEmail, updaterName, taskTitle, changes } = msg.payload
+
+          const subject = `Task updated: "${taskTitle}"`
+
+          const html = taskUpdateEmailHtml({
+            updaterName,
+            taskTitle,
+            changes,
+          })
+
+          console.log("[BG] About to send update notification:", { to: recipientEmail, subject, changesCount: changes.length })
+
+          const data = await sendMail({ to: recipientEmail, subject, html })
+
+          console.log("[BG] Update notification sent successfully:", data)
+          sendResponse({ ok: true, emailId: data?.id ?? null })
+        } catch (e: any) {
+          console.error("[BG] SEND_TASK_UPDATE_NOTIFICATION failed:", e?.message || e)
+          sendResponse({ ok: false, error: e?.message || "Failed to send update notification" })
+        }
+      })()
+      return true
+
     default:
       return false
   }
+})
+
+// Chrome alarms for due date notifications
+chrome.alarms.onAlarm.addListener((alarm) => {
+  console.log("[BG] Alarm fired:", alarm.name)
+
+  if (alarm.name === "check-due-dates") {
+    console.log("[BG] Running due date checks...")
+
+    // Run both checks in parallel
+    Promise.all([
+      checkDueSoonTasks(),
+      checkOverdueTasks()
+    ])
+      .then(() => {
+        console.log("[BG] Due date checks completed")
+      })
+      .catch((error) => {
+        console.error("[BG] Error running due date checks:", error)
+      })
+  }
+})
+
+// Create alarm on extension install/update
+chrome.runtime.onInstalled.addListener(() => {
+  console.log("[BG] Extension installed/updated, creating due date check alarm")
+
+  // Create alarm to check every hour
+  chrome.alarms.create("check-due-dates", {
+    delayInMinutes: 1, // First check after 1 minute
+    periodInMinutes: 60 // Then every hour
+  })
+
+  console.log("[BG] Due date check alarm created")
+})
+
+// Also create alarm on startup (in case extension was disabled/enabled)
+chrome.runtime.onStartup.addListener(() => {
+  console.log("[BG] Extension startup, ensuring due date check alarm exists")
+
+  chrome.alarms.get("check-due-dates", (alarm) => {
+    if (!alarm) {
+      chrome.alarms.create("check-due-dates", {
+        delayInMinutes: 1,
+        periodInMinutes: 60
+      })
+      console.log("[BG] Due date check alarm created on startup")
+    } else {
+      console.log("[BG] Due date check alarm already exists")
+    }
+  })
 })

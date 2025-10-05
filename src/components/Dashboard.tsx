@@ -14,7 +14,7 @@ export default function DashboardWrapper() {
   };
 
   return (
-    <div className="flex flex-col h-screen w-full bg-gray-50 p-[8px] py-[52px] ">
+  <div className="flex flex-col h-screen w-full bg-gray-50 pb-[80px] ">
       <Modal
         open={inviteModalOpen}
         onClose={() => setInviteModalOpen(false)}

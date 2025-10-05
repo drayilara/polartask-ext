@@ -13,6 +13,7 @@ import {
   Timestamp,
   where,
   writeBatch,
+  runTransaction,
   type Firestore
 } from "firebase/firestore"
 import { db } from "./firebase"
@@ -51,61 +52,177 @@ export type ClaimInviteResultErr = {
 export type ClaimInviteResult = ClaimInviteResultOk | ClaimInviteResultErr
 
 // -----------------
+// Projects
+// -----------------
+export type ProjectDoc = {
+  id: string
+  name: string
+  workspaceId: string
+  createdBy: string
+  order: number
+  isDefault: boolean
+  createdAt: any
+  updatedAt: any
+}
+
+// -----------------
+// Tasks
+// -----------------
+export type TaskStatus = "not_started" | "in_progress" | "done"
+export type TaskPriority = "low" | "normal" | "high" | "urgent"
+
+export type SubtaskDoc = {
+  id: string
+  title: string
+  completed: boolean
+  order: number
+}
+
+export type LinkDoc = {
+  id: string
+  title: string
+  url: string
+  createdAt: any
+}
+
+export type MailAttachmentDoc = {
+  id: string
+  messageId: string
+  threadId: string
+  subject: string
+  sender: string
+  receivedAt: any
+  gmailUrl: string
+}
+
+export type TaskDoc = {
+  id: string
+  projectId: string
+  workspaceId: string
+  title: string
+  description: string
+  status: TaskStatus
+  priority: TaskPriority
+  color: string | null
+  order: number
+  startDate: any
+  startTime: string | null
+  endDate: any
+  endTime: string | null
+  assignees: string[]
+  tags: string[]
+  subtasks: SubtaskDoc[]
+  links: LinkDoc[]
+  mailAttachments: MailAttachmentDoc[]
+  createdBy: string
+  createdAt: any
+  updatedAt: any
+  completedAt: any
+  lastDueSoonNotificationAt: any
+  lastOverdueNotificationAt: any
+  isArchived: boolean
+}
+
+// -----------------
 // Workspaces
 // -----------------
 export async function ensurePrimaryWorkspace(db: Firestore, user: User): Promise<string> {
   const userRef = doc(db, "users", user.uid)
-  const userSnap = await getDoc(userRef)
-  const u = userSnap.exists() ? (userSnap.data() as any) : {}
 
-  if (u?.defaultWorkspaceId && u?.activeWorkspaceId) {
-    return u.defaultWorkspaceId as string
-  }
+  return await runTransaction(db, async (transaction) => {
+    const userSnap = await transaction.get(userRef)
+    const u = userSnap.exists() ? (userSnap.data() as any) : {}
 
-  const wsRef = doc(collection(db, "workspaces"))
-  const workspaceId = wsRef.id
+    // If workspace already exists, return it immediately
+    if (u?.defaultWorkspaceId && u?.activeWorkspaceId) {
+      return u.defaultWorkspaceId as string
+    }
 
-  const batch = writeBatch(db)
+    // Generate IDs for workspace and project
+    const wsRef = doc(collection(db, "workspaces"))
+    const workspaceId = wsRef.id
 
-  batch.set(wsRef, {
-    id: workspaceId,
-    name: "Untitled Workspace",
-    ownerUid: user.uid,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp()
-  })
+    const projectRef = doc(collection(db, `workspaces/${workspaceId}/projects`))
+    const projectId = projectRef.id
 
-  batch.set(doc(db, `workspaces/${workspaceId}/members/${user.uid}`), {
-    userId: user.uid,
-    role: "owner",
-    joinedAt: serverTimestamp()
-  })
-
-  batch.set(doc(db, "memberships", `${workspaceId}_${user.uid}`), {
-    workspaceId,
-    userId: user.uid,
-    role: "owner",
-    joinedAt: serverTimestamp()
-  })
-
-  batch.set(
-    userRef,
-    {
-      uid: user.uid,
-      email: user.email ?? null,
-      displayName: user.displayName ?? null,
-      photoURL: user.photoURL ?? null,
-      defaultWorkspaceId: workspaceId,
-      activeWorkspaceId: workspaceId,
-      workspaceIds: arrayUnion(workspaceId),
-      createdAt: u?.createdAt ?? serverTimestamp(),
+    // Create workspace
+    transaction.set(wsRef, {
+      id: workspaceId,
+      name: "Untitled Workspace",
+      ownerUid: user.uid,
+      createdAt: serverTimestamp(),
       updatedAt: serverTimestamp()
-    },
-    { merge: true }
-  )
+    })
 
-  await batch.commit()
-  return workspaceId
+    // Create default project
+    transaction.set(projectRef, {
+      id: projectId,
+      name: "My First Project",
+      workspaceId,
+      createdBy: user.uid,
+      order: 0,
+      isDefault: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    })
+
+    // Create member in workspace subcollection
+    transaction.set(doc(db, `workspaces/${workspaceId}/members/${user.uid}`), {
+      userId: user.uid,
+      role: "owner",
+      joinedAt: serverTimestamp()
+    })
+
+    // Create flat membership record
+    transaction.set(doc(db, "memberships", `${workspaceId}_${user.uid}`), {
+      workspaceId,
+      userId: user.uid,
+      role: "owner",
+      joinedAt: serverTimestamp()
+    })
+
+    // Update user doc with workspace and project references
+    transaction.set(
+      userRef,
+      {
+        uid: user.uid,
+        email: user.email ?? null,
+        displayName: user.displayName ?? null,
+        photoURL: user.photoURL ?? null,
+        defaultWorkspaceId: workspaceId,
+        activeWorkspaceId: workspaceId,
+        activeProjectId: projectId,
+        workspaceIds: arrayUnion(workspaceId),
+        notifications: {
+          email: {
+            enabled: true,
+            onAssignedToTask: true,
+            onRemovedFromTask: true,
+            onCreatedTaskCompleted: true,
+            onAssignedTaskCompleted: false,
+            onTaskDueSoon: true,
+            onTaskOverdue: true,
+            onAssignedTaskUpdated: false
+          },
+          inApp: {
+            enabled: true,
+            onAssignedToTask: true,
+            onRemovedFromTask: true,
+            onCreatedTaskCompleted: true,
+            onAssignedTaskCompleted: true,
+            onTaskDueSoon: true,
+            onTaskOverdue: true,
+            onAssignedTaskUpdated: true
+          }
+        },
+        createdAt: u?.createdAt ?? serverTimestamp(),
+        updatedAt: serverTimestamp()
+      },
+      { merge: true }
+    )
+
+    return workspaceId
+  })
 }
 
 export async function setActiveWorkspaceForUser(
@@ -126,6 +243,249 @@ export async function setActiveWorkspaceForUser(
   }
 
   await setDoc(doc(db, "users", uid), patch, { merge: true })
+}
+
+// -----------------
+// Projects
+// -----------------
+export async function createProject(
+  db: Firestore,
+  workspaceId: string,
+  userId: string,
+  name: string
+): Promise<string> {
+  const projectsRef = collection(db, `workspaces/${workspaceId}/projects`)
+  const q = query(projectsRef)
+  const snapshot = await getDocs(q)
+  const maxOrder = snapshot.docs.reduce((max, doc) => {
+    const order = (doc.data() as any).order ?? 0
+    return order > max ? order : max
+  }, -1)
+
+  const projectRef = doc(projectsRef)
+  const projectId = projectRef.id
+
+  const batch = writeBatch(db)
+
+  batch.set(projectRef, {
+    id: projectId,
+    name,
+    workspaceId,
+    createdBy: userId,
+    order: maxOrder + 1,
+    isDefault: false,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  })
+
+  // Set as active project for the user
+  batch.set(
+    doc(db, "users", userId),
+    {
+      activeProjectId: projectId,
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  )
+
+  await batch.commit()
+  return projectId
+}
+
+export async function setActiveProject(
+  db: Firestore,
+  userId: string,
+  projectId: string
+): Promise<void> {
+  await setDoc(
+    doc(db, "users", userId),
+    {
+      activeProjectId: projectId,
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  )
+}
+
+export async function updateProject(
+  db: Firestore,
+  workspaceId: string,
+  projectId: string,
+  updates: { name?: string }
+): Promise<void> {
+  await setDoc(
+    doc(db, `workspaces/${workspaceId}/projects/${projectId}`),
+    {
+      ...updates,
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  )
+}
+
+export async function deleteProject(
+  db: Firestore,
+  workspaceId: string,
+  projectId: string
+): Promise<void> {
+  const batch = writeBatch(db)
+
+  // Delete the project document
+  batch.delete(doc(db, `workspaces/${workspaceId}/projects/${projectId}`))
+
+  await batch.commit()
+}
+
+// -----------------
+// Tasks
+// -----------------
+type CreateTaskArgs = {
+  workspaceId: string
+  projectId: string
+  userId: string
+  title: string
+  description?: string
+  priority?: TaskPriority
+  status?: TaskStatus
+  color?: string | null
+  startDate?: any
+  startTime?: string | null
+  endDate?: any
+  endTime?: string | null
+  assignees?: string[]
+  tags?: string[]
+  subtasks?: SubtaskDoc[]
+  links?: LinkDoc[]
+  mailAttachments?: MailAttachmentDoc[]
+}
+
+export async function createTask(
+  db: Firestore,
+  args: CreateTaskArgs
+): Promise<string> {
+  const {
+    workspaceId,
+    projectId,
+    userId,
+    title,
+    description = "",
+    priority = "normal",
+    status = "not_started",
+    color = null,
+    startDate = null,
+    startTime = null,
+    endDate = null,
+    endTime = null,
+    assignees = [],
+    tags = [],
+    subtasks = [],
+    links = [],
+    mailAttachments = []
+  } = args
+
+  // Get max order for the status column
+  const tasksRef = collection(
+    db,
+    `workspaces/${workspaceId}/projects/${projectId}/tasks`
+  )
+  const q = query(tasksRef, where("status", "==", status))
+  const snapshot = await getDocs(q)
+  const maxOrder = snapshot.docs.reduce((max, doc) => {
+    const order = (doc.data() as any).order ?? 0
+    return order > max ? order : max
+  }, -1)
+
+  const taskRef = doc(tasksRef)
+  const taskId = taskRef.id
+
+  await setDoc(taskRef, {
+    id: taskId,
+    projectId,
+    workspaceId,
+    title,
+    description,
+    status,
+    priority,
+    color,
+    order: maxOrder + 1,
+    startDate,
+    startTime,
+    endDate,
+    endTime,
+    assignees,
+    tags,
+    subtasks,
+    links,
+    mailAttachments,
+    createdBy: userId,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    completedAt: null,
+    lastDueSoonNotificationAt: null,
+    lastOverdueNotificationAt: null,
+    isArchived: false
+  })
+
+  return taskId
+}
+
+export async function updateTask(
+  db: Firestore,
+  workspaceId: string,
+  projectId: string,
+  taskId: string,
+  updates: Partial<Omit<TaskDoc, "id" | "projectId" | "workspaceId" | "createdBy" | "createdAt">>
+): Promise<void> {
+  const taskRef = doc(
+    db,
+    `workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}`
+  )
+
+  await setDoc(
+    taskRef,
+    {
+      ...updates,
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  )
+}
+
+export async function deleteTask(
+  db: Firestore,
+  workspaceId: string,
+  projectId: string,
+  taskId: string
+): Promise<void> {
+  const taskRef = doc(
+    db,
+    `workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}`
+  )
+  await writeBatch(db).delete(taskRef).commit()
+}
+
+export async function moveTask(
+  db: Firestore,
+  workspaceId: string,
+  projectId: string,
+  taskId: string,
+  newStatus: TaskStatus,
+  newOrder: number
+): Promise<void> {
+  const updates: any = {
+    status: newStatus,
+    order: newOrder,
+    updatedAt: serverTimestamp()
+  }
+
+  // Set completedAt when moving to done
+  if (newStatus === "done") {
+    updates.completedAt = serverTimestamp()
+  } else {
+    updates.completedAt = null
+  }
+
+  await updateTask(db, workspaceId, projectId, taskId, updates)
 }
 
 // -----------------

@@ -10,6 +10,9 @@
     "package": "plasmo package"
   },
   "dependencies": {
+    "@dnd-kit/core": "^6.3.1",
+    "@dnd-kit/sortable": "^10.0.0",
+    "@dnd-kit/utilities": "^3.2.2",
     "@headlessui/react": "^2.2.9",
     "@heroicons/react": "^2.2.0",
     "firebase": "^12.3.0",
@@ -38,7 +41,8 @@
     },
     "permissions": [
       "storage",
-      "identity"
+      "identity",
+      "alarms"
     ],
     "host_permissions": [
       "https://*.googleapis.com/*",

@@ -13,6 +13,7 @@ export type UserDoc = {
   updatedAt?: any
   activeWorkspaceId?: string | null
   defaultWorkspaceId?: string | null
+  activeProjectId?: string | null
   workspaceIds?: string[]
   [key: string]: any
 }
@@ -46,6 +47,7 @@ export function useUser(): UseUserReturn {
               photoURL: u.photoURL ?? null,
               activeWorkspaceId: null,
               defaultWorkspaceId: null,
+              activeProjectId: null,
               workspaceIds: []
             })
           }

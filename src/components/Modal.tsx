@@ -27,14 +27,17 @@ export default function Modal({ open, onClose, ariaLabel, children }: ModalProps
       {/* Panel */}
       <div
         className="
-          relative z-10 w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl
+          relative z-10 w-full max-w-4xl mx-4 rounded-2xl bg-white shadow-xl
           transform transition-all duration-300 ease-out
           scale-95 opacity-0
           data-[open=true]:scale-100 data-[open=true]:opacity-100
+          max-h-[90vh] overflow-y-auto
         "
         data-open={open}
       >
-        {children}
+        <div className="p-6">
+          {children}
+        </div>
       </div>
     </div>
   )
