@@ -2,6 +2,7 @@
 import type { User } from "firebase/auth"
 import {
   arrayUnion,
+  arrayRemove,
   collection,
   doc,
   addDoc,
@@ -688,4 +689,104 @@ export async function createInviteInDb({
   })
 
   return docRef.id // <- inviteId
+}
+
+// -----------------
+// Member Management
+// -----------------
+export async function removeMemberFromWorkspace(
+  db: Firestore,
+  workspaceId: string,
+  userId: string,
+  transferTasksTo?: string | null
+): Promise<void> {
+  const batch = writeBatch(db)
+
+  // Get all projects in workspace
+  const projectsRef = collection(db, `workspaces/${workspaceId}/projects`)
+  const projectsSnapshot = await getDocs(projectsRef)
+
+  // Loop through each project and update its tasks
+  for (const projectDoc of projectsSnapshot.docs) {
+    const projectId = projectDoc.id
+
+    // 1. Unassign user from all assigned tasks in this project
+    const assignedTasksQuery = query(
+      collection(db, `workspaces/${workspaceId}/projects/${projectId}/tasks`),
+      where("assignees", "array-contains", userId)
+    )
+    const assignedTasksSnapshot = await getDocs(assignedTasksQuery)
+
+    assignedTasksSnapshot.forEach((taskDoc) => {
+      batch.update(taskDoc.ref, {
+        assignees: arrayRemove(userId),
+        updatedAt: serverTimestamp()
+      })
+    })
+
+    // 2. Transfer created tasks in this project (if transferTo provided)
+    if (transferTasksTo) {
+      const createdTasksQuery = query(
+        collection(db, `workspaces/${workspaceId}/projects/${projectId}/tasks`),
+        where("createdBy", "==", userId)
+      )
+      const createdTasksSnapshot = await getDocs(createdTasksQuery)
+
+      createdTasksSnapshot.forEach((taskDoc) => {
+        batch.update(taskDoc.ref, {
+          createdBy: transferTasksTo,
+          updatedAt: serverTimestamp()
+        })
+      })
+    }
+  }
+
+  // 3. Delete from workspace subcollection
+  batch.delete(doc(db, `workspaces/${workspaceId}/members/${userId}`))
+
+  // 4. Delete from flat memberships
+  batch.delete(doc(db, `memberships/${workspaceId}_${userId}`))
+
+  // 5. Remove workspace from user's workspaceIds array
+  const userRef = doc(db, `users/${userId}`)
+  const userSnap = await getDoc(userRef)
+
+  if (userSnap.exists()) {
+    const userData = userSnap.data() as any
+    const updates: any = {
+      workspaceIds: (userData.workspaceIds || []).filter((id: string) => id !== workspaceId),
+      updatedAt: serverTimestamp()
+    }
+
+    // If this was their active workspace, clear it
+    if (userData.activeWorkspaceId === workspaceId) {
+      updates.activeWorkspaceId = null
+      updates.activeProjectId = null
+    }
+
+    batch.update(userRef, updates)
+  }
+
+  await batch.commit()
+}
+
+export async function updateMemberRole(
+  db: Firestore,
+  workspaceId: string,
+  userId: string,
+  newRole: "member" | "admin"
+): Promise<void> {
+  const batch = writeBatch(db)
+
+  // Update workspace subcollection
+  batch.update(doc(db, `workspaces/${workspaceId}/members/${userId}`), {
+    role: newRole
+  })
+
+  // Update flat membership
+  batch.update(doc(db, `memberships/${workspaceId}_${userId}`), {
+    role: newRole
+  })
+
+  await batch.commit()
 }

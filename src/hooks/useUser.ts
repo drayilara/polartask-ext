@@ -2,19 +2,21 @@
 import { useEffect, useState } from "react"
 import { onAuthStateChanged, type User as FirebaseUser } from "firebase/auth"
 import { auth, db } from "~/utils/firebase"
-import { doc, getDoc } from "firebase/firestore"
+import { doc, onSnapshot, type Unsubscribe } from "firebase/firestore"
 
 export type UserDoc = {
   uid: string
   email?: string | null
   displayName?: string | null
   photoURL?: string | null
+  customPhotoURL?: string | null
   createdAt?: any
   updatedAt?: any
   activeWorkspaceId?: string | null
   defaultWorkspaceId?: string | null
   activeProjectId?: string | null
   workspaceIds?: string[]
+  notifications?: any
   [key: string]: any
 }
 
@@ -32,35 +34,56 @@ export function useUser(): UseUserReturn {
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (u) => {
+    let userDocUnsub: Unsubscribe | null = null
+
+    const authUnsub = onAuthStateChanged(auth, (u) => {
       setAuthUser(u)
+      setLoading(true)
+
+      // Clean up previous user document listener
+      if (userDocUnsub) {
+        userDocUnsub()
+        userDocUnsub = null
+      }
+
       if (u) {
-        try {
-          const snap = await getDoc(doc(db, "users", u.uid))
-          if (snap.exists()) {
-            setUserDoc({ uid: u.uid, ...snap.data() } as UserDoc)
-          } else {
-            setUserDoc({
-              uid: u.uid,
-              email: u.email ?? null,
-              displayName: u.displayName ?? null,
-              photoURL: u.photoURL ?? null,
-              activeWorkspaceId: null,
-              defaultWorkspaceId: null,
-              activeProjectId: null,
-              workspaceIds: []
-            })
+        // Set up real-time listener for user document
+        userDocUnsub = onSnapshot(
+          doc(db, "users", u.uid),
+          (snap) => {
+            if (snap.exists()) {
+              setUserDoc({ uid: u.uid, ...snap.data() } as UserDoc)
+            } else {
+              // Document doesn't exist yet, create default user doc
+              setUserDoc({
+                uid: u.uid,
+                email: u.email ?? null,
+                displayName: u.displayName ?? null,
+                photoURL: u.photoURL ?? null,
+                activeWorkspaceId: null,
+                defaultWorkspaceId: null,
+                activeProjectId: null,
+                workspaceIds: []
+              })
+            }
+            setLoading(false)
+            setError(null)
+          },
+          (err) => {
+            setError(err?.message ?? String(err))
+            setLoading(false)
           }
-        } catch (e: any) {
-          setError(e?.message ?? String(e))
-        }
+        )
       } else {
         setUserDoc(null)
+        setLoading(false)
       }
-      setLoading(false)
     })
 
-    return () => unsub()
+    return () => {
+      authUnsub()
+      if (userDocUnsub) userDocUnsub()
+    }
   }, [])
 
   return { authUser, userDoc, loading, error }

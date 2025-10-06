@@ -1,6 +1,6 @@
 // src/hooks/useWorkspaceMembers.ts
 import { useEffect, useState } from "react"
-import { collection, onSnapshot, query, type Unsubscribe } from "firebase/firestore"
+import { collection, onSnapshot, query, doc, type Unsubscribe } from "firebase/firestore"
 import { db } from "~/utils/firebase"
 
 export type WorkspaceMember = {
@@ -10,6 +10,7 @@ export type WorkspaceMember = {
   displayName?: string
   email?: string
   photoURL?: string
+  customPhotoURL?: string
 }
 
 export type UseWorkspaceMembersReturn = {
@@ -35,42 +36,88 @@ export function useWorkspaceMembers(
     setLoading(true)
     setError(null)
 
-    let unsub: Unsubscribe | undefined
+    let membersUnsub: Unsubscribe | undefined
+    const userUnsubMap = new Map<string, Unsubscribe>()
+
+    // Track member base data (role, joinedAt) separately from user data
+    const memberBaseData = new Map<string, Omit<WorkspaceMember, 'displayName' | 'email' | 'photoURL' | 'customPhotoURL'>>()
+    const userData = new Map<string, { displayName?: string; email?: string; photoURL?: string; customPhotoURL?: string }>()
+
+    const updateMembers = () => {
+      const combinedMembers: WorkspaceMember[] = []
+      memberBaseData.forEach((base, userId) => {
+        const user = userData.get(userId) || {}
+        combinedMembers.push({
+          ...base,
+          displayName: user.displayName || user.email || userId,
+          email: user.email,
+          photoURL: user.customPhotoURL || user.photoURL
+        })
+      })
+      setMembers(combinedMembers)
+    }
 
     try {
       const membersRef = collection(db, `workspaces/${workspaceId}/members`)
       const q = query(membersRef)
 
-      unsub = onSnapshot(
+      // Listen to workspace members collection
+      membersUnsub = onSnapshot(
         q,
-        async (snapshot) => {
-          // Fetch user details for all members in parallel
-          const memberPromises = snapshot.docs.map(async (docSnap) => {
-            const memberData = docSnap.data() as WorkspaceMember
+        (snapshot) => {
+          const currentUserIds = new Set<string>()
 
-            try {
-              const { getDoc, doc } = await import("firebase/firestore")
-              const userDocRef = await getDoc(doc(db, "users", memberData.userId))
+          // Update member base data
+          snapshot.docs.forEach((docSnap) => {
+            const data = docSnap.data()
+            const userId = data.userId
+            currentUserIds.add(userId)
 
-              if (userDocRef.exists()) {
-                const userData = userDocRef.data()
-                return {
-                  ...memberData,
-                  displayName: userData?.displayName || userData?.email || memberData.userId,
-                  email: userData?.email,
-                  photoURL: userData?.photoURL
-                } as WorkspaceMember
-              } else {
-                return memberData
-              }
-            } catch (err) {
-              console.error("Error fetching user data:", err)
-              return memberData
+            memberBaseData.set(userId, {
+              userId,
+              role: data.role,
+              joinedAt: data.joinedAt
+            })
+
+            // Set up real-time listener for this user's data if not already set up
+            if (!userUnsubMap.has(userId)) {
+              const userUnsub = onSnapshot(
+                doc(db, "users", userId),
+                (userSnap) => {
+                  if (userSnap.exists()) {
+                    const userDataSnap = userSnap.data()
+                    userData.set(userId, {
+                      displayName: userDataSnap?.displayName,
+                      email: userDataSnap?.email,
+                      photoURL: userDataSnap?.photoURL,
+                      customPhotoURL: userDataSnap?.customPhotoURL
+                    })
+                  } else {
+                    userData.set(userId, {})
+                  }
+                  updateMembers()
+                },
+                (err) => {
+                  console.error(`Error listening to user ${userId}:`, err)
+                  userData.set(userId, {})
+                  updateMembers()
+                }
+              )
+              userUnsubMap.set(userId, userUnsub)
             }
           })
 
-          const membersData = await Promise.all(memberPromises)
-          setMembers(membersData)
+          // Clean up listeners for removed members
+          userUnsubMap.forEach((unsub, userId) => {
+            if (!currentUserIds.has(userId)) {
+              unsub()
+              userUnsubMap.delete(userId)
+              memberBaseData.delete(userId)
+              userData.delete(userId)
+            }
+          })
+
+          updateMembers()
           setLoading(false)
         },
         (err) => {
@@ -84,7 +131,9 @@ export function useWorkspaceMembers(
     }
 
     return () => {
-      if (unsub) unsub()
+      if (membersUnsub) membersUnsub()
+      userUnsubMap.forEach((unsub) => unsub())
+      userUnsubMap.clear()
     }
   }, [workspaceId])
 
