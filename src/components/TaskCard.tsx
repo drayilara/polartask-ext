@@ -1,55 +1,55 @@
 // TaskCard.tsx
 import { Menu, MenuButton, MenuItem, MenuItems } from "@headlessui/react"
-import { useSortable } from "@dnd-kit/sortable"
-import { CSS } from "@dnd-kit/utilities"
 import { useUser } from "~/hooks/useUser"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
-import { getTagColor } from "~/utils/tagColors"
 import type { TaskDoc, TaskPriority } from "~/utils/db"
 
 type TaskCardProps = {
   task: TaskDoc
   onClick: () => void
   onDelete: (task: TaskDoc) => void
+  onToggleComplete?: (task: TaskDoc) => void
+  onPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void
+  cardRef?: (el: HTMLDivElement | null) => void
+  isDragging?: boolean
+  projectName?: string
 }
 
-const priorityStyles: Record<TaskPriority, { bg: string; text: string; label: string; border: string }> = {
-  low: { bg: "bg-gray-100", text: "text-gray-700", label: "Low", border: "border-l-gray-400" },
-  normal: { bg: "bg-blue-100", text: "text-blue-700", label: "Normal", border: "border-l-blue-500" },
-  high: { bg: "bg-orange-100", text: "text-orange-700", label: "High", border: "border-l-orange-500" },
-  urgent: { bg: "bg-red-100", text: "text-red-700", label: "Urgent", border: "border-l-red-500" }
+// PolarTask Design System: 3-Level Priority System
+const priorityStyles: Record<TaskPriority, { bg: string; text: string; label: string; strip: string }> = {
+  standard: { bg: "bg-slate-100", text: "text-slate-700", label: "Standard", strip: "bg-slate-300" },
+  priority: { bg: "bg-amber-50", text: "text-amber-700", label: "Priority", strip: "bg-amber-500" },
+  urgent: { bg: "bg-rose-50", text: "text-rose-700", label: "Urgent", strip: "bg-rose-400" }
 }
 
-// Card color backgrounds (10% opacity tints)
+// Migration: Map old priority values to new 3-level system
+const migratePriority = (priority: any): TaskPriority => {
+  const map: Record<string, TaskPriority> = {
+    // Old values → New values
+    low: "standard",
+    normal: "standard",
+    high: "priority",
+    // New values (identity mapping)
+    standard: "standard",
+    priority: "priority",
+    urgent: "urgent"
+  }
+  return map[priority] || "standard"
+}
+
+// PolarTask Design System: Card color backgrounds (subtle tints)
 const cardColorStyles: Record<string, string> = {
-  red: "bg-red-50",
-  orange: "bg-orange-50",
-  yellow: "bg-yellow-50",
-  green: "bg-green-50",
-  blue: "bg-blue-50",
-  purple: "bg-purple-50",
-  pink: "bg-pink-50",
-  gray: "bg-gray-50"
+  rose: "bg-rose-50",
+  sky: "bg-sky-50",
+  emerald: "bg-emerald-50"
 }
 
-export default function TaskCard({ task, onClick, onDelete }: TaskCardProps) {
+export default function TaskCard({ task, onClick, onDelete, onToggleComplete, onPointerDown, cardRef, isDragging = false, projectName }: TaskCardProps) {
   const { userDoc } = useUser()
   const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
-  const priorityStyle = priorityStyles[task.priority]
-
-  // Drag and drop
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    transform,
-    transition,
-    isDragging
-  } = useSortable({ id: task.id })
+  const priorityStyle = priorityStyles[migratePriority(task.priority)]
 
   const style = {
-    transform: CSS.Transform.toString(transform),
-    transition: transform ? undefined : transition, // Disable transition while card has any transform
     opacity: isDragging ? 0 : 1 // Completely hide while dragging
   }
 
@@ -73,7 +73,7 @@ export default function TaskCard({ task, onClick, onDelete }: TaskCardProps) {
   const totalSubtasks = task.subtasks.length
   const hasSubtasks = totalSubtasks > 0
 
-  // Format dates
+  // Format end date only
   const formatDate = (date: any) => {
     if (!date) return null
     try {
@@ -84,49 +84,75 @@ export default function TaskCard({ task, onClick, onDelete }: TaskCardProps) {
     }
   }
 
-  const startDateStr = formatDate(task.startDate)
   const endDateStr = formatDate(task.endDate)
-  const dateRange =
-    startDateStr && endDateStr
-      ? `${startDateStr} - ${endDateStr}`
-      : startDateStr || endDateStr
 
   // Get card background color
   const cardBgColor = task.color ? cardColorStyles[task.color] || "bg-white" : "bg-white"
 
+  const handleToggleComplete = (e: React.MouseEvent) => {
+    e.stopPropagation()
+    if (onToggleComplete) {
+      onToggleComplete(task)
+    }
+  }
+
   return (
     <div
-      ref={setNodeRef}
+      ref={cardRef}
       style={style}
-      {...attributes}
-      {...listeners}
+      onPointerDown={onPointerDown}
       onClick={onClick}
-      className={`${cardBgColor} rounded-lg p-4 border border-gray-200 border-l-4 ${priorityStyle.border} hover:shadow-md transition-all cursor-grab active:cursor-grabbing mb-3 relative`}
+      className={`${cardBgColor} rounded-2xl p-3 border border-slate-200 shadow-elev-1 hover:shadow-elev-2 transition-shadow duration-d1 ease-standard cursor-grab active:cursor-grabbing relative animate-card-in`}
     >
-      {/* Header with Title and Menu */}
-      <div className="flex items-start justify-between mb-2 gap-2">
-        <h4 className="font-medium text-gray-900 line-clamp-2 flex-1">
-          {task.title}
-        </h4>
+      {/* Header with Checkbox, Title and Menu */}
+      <div className="flex items-center gap-2 mb-2">
+        {/* Completion Checkbox */}
+        {onToggleComplete && (
+          <button
+            onClick={handleToggleComplete}
+            className={`flex-shrink-0 w-5 h-5 rounded border-2 flex items-center justify-center transition-all duration-d1 ${
+              task.status === "done"
+                ? "bg-indigo-600 border-indigo-600"
+                : "border-slate-300 hover:border-indigo-400"
+            }`}
+            title={task.status === "done" ? "Mark as incomplete" : "Mark as complete"}
+          >
+            {task.status === "done" && (
+              <svg className="w-3 h-3 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
+              </svg>
+            )}
+          </button>
+        )}
+
+        <div className="flex items-center gap-2 flex-1 min-w-0">
+          <h4 className="font-medium text-slate-900 line-clamp-2 text-sm">
+            {task.title}
+          </h4>
+          {projectName && (
+            <span className="px-2 py-0.5 text-[11px] rounded-full bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200 flex-shrink-0">
+              {projectName}
+            </span>
+          )}
+        </div>
 
         {/* Vertical Ellipse Menu */}
         <Menu as="div" className="relative flex-shrink-0" onClick={(e) => e.stopPropagation()}>
-          <MenuButton className="p-1 rounded hover:bg-gray-100 transition-colors cursor-pointer">
-
-            <svg className="w-5 h-5 text-gray-500" fill="currentColor" viewBox="0 0 16 16">
+          <MenuButton className="p-1.5 rounded-lg hover:bg-slate-50 transition-colors duration-d1 cursor-pointer">
+            <svg className="w-4 h-4 text-slate-500" fill="currentColor" viewBox="0 0 16 16">
               <circle cx="8" cy="3" r="1.5" />
               <circle cx="8" cy="8" r="1.5" />
               <circle cx="8" cy="13" r="1.5" />
             </svg>
           </MenuButton>
-          <MenuItems className="absolute right-0 mt-1 w-32 bg-white rounded-lg shadow-lg border border-gray-200 py-1 z-10">
+          <MenuItems className="absolute right-0 mt-1 w-32 bg-white rounded-xl shadow-elev-2 border border-slate-200 py-1 z-10">
             <MenuItem>
               <button
                 onClick={(e) => {
                   e.stopPropagation()
                   onDelete(task)
                 }}
-                className="w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-gray-100"
+                className="w-full text-left px-4 py-2 text-sm text-rose-600 hover:bg-slate-50 rounded-lg transition-colors duration-d1"
               >
                 Delete
               </button>
@@ -137,49 +163,38 @@ export default function TaskCard({ task, onClick, onDelete }: TaskCardProps) {
 
       {/* Description preview */}
       {task.description && (
-        <p className="text-sm text-gray-600 mb-3 line-clamp-2">{task.description}</p>
+        <p className="text-[12px] text-slate-600 mb-3 line-clamp-2">{task.description}</p>
       )}
 
-      {/* Tags */}
-      {task.tags.length > 0 && (
-        <div className="flex flex-wrap gap-1 mb-3">
-          {task.tags.slice(0, 3).map((tag, idx) => {
-            const tagColor = getTagColor(tag)
-            return (
-              <span
-                key={idx}
-                className={`px-2 py-0.5 text-xs rounded-full ${tagColor.bg} ${tagColor.text}`}
-              >
-                {tag}
-              </span>
-            )
-          })}
-          {task.tags.length > 3 && (
-            <span className="px-2 py-0.5 text-xs rounded-full bg-gray-100 text-gray-600">
-              +{task.tags.length - 3}
-            </span>
-          )}
-        </div>
-      )}
+      {/* Separator */}
+      <div className="border-t border-dashed border-slate-300 mb-3" />
 
-      {/* Bottom row: Priority, Subtasks, Date, Assignees */}
-      <div className="flex items-center justify-between text-xs">
-        <div className="flex items-center gap-2">
+      {/* Consolidated Metadata Row */}
+      <div className="flex items-center justify-between text-[12px]">
+        <div className="flex items-center gap-2 flex-wrap">
           {/* Priority badge */}
-          <span
-            className={`px-2 py-1 rounded ${priorityStyle.bg} ${priorityStyle.text} font-medium`}
-          >
+          <span className={`px-2 py-0.5 rounded-full text-[11px] ${priorityStyle.bg} ${priorityStyle.text} ring-1 ring-slate-200`}>
             {priorityStyle.label}
           </span>
 
+          {/* End date */}
+          {endDateStr && (
+            <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-slate-600">
+              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="1.6">
+                <rect x="4" y="5" width="16" height="15" rx="2" />
+                <path strokeLinecap="round" d="M8 3v4M16 3v4M4 9h16" />
+              </svg>
+              {endDateStr}
+            </span>
+          )}
+
           {/* Subtask progress */}
           {hasSubtasks && (
-            <span className="text-gray-600 flex items-center gap-1">
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-slate-600">
+              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="1.6">
                 <path
                   strokeLinecap="round"
                   strokeLinejoin="round"
-                  strokeWidth={2}
                   d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"
                 />
               </svg>
@@ -187,25 +202,48 @@ export default function TaskCard({ task, onClick, onDelete }: TaskCardProps) {
             </span>
           )}
 
-          {/* Date range */}
-          {dateRange && (
-            <span className="text-gray-600 flex items-center gap-1">
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          {/* Links */}
+          {task.links.length > 0 && (
+            <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-slate-600">
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
                 <path
                   strokeLinecap="round"
                   strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"
+                  d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"
                 />
               </svg>
-              {dateRange}
+              {task.links.length}
+            </span>
+          )}
+
+          {/* Mail attachments */}
+          {task.mailAttachments.length > 0 && (
+            <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-slate-600">
+              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="1.6">
+                <path d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+              </svg>
+              {task.mailAttachments.length}
+            </span>
+          )}
+
+          {/* Tags counter */}
+          {task.tags.length > 0 && (
+            <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-slate-600">
+              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="1.6">
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"
+                />
+              </svg>
+              {task.tags.length} {task.tags.length === 1 ? 'tag' : 'tags'}
             </span>
           )}
         </div>
 
-        {/* Assignees */}
+        {/* Assignees - right aligned */}
         {assigneeMembers.length > 0 && (
-          <div className="flex -space-x-2">
+          <div className="flex -space-x-2 ml-auto">
             {assigneeMembers.slice(0, 3).map((member, idx) => (
               <div
                 key={idx}
@@ -216,53 +254,23 @@ export default function TaskCard({ task, onClick, onDelete }: TaskCardProps) {
                   <img
                     src={member.photoURL}
                     alt={getFirstName(member)}
-                    className="w-7 h-7 rounded-full border-2 border-white object-cover"
+                    className="w-6 h-6 rounded-full border-2 border-white object-cover ring-2 ring-slate-200"
                   />
                 ) : (
-                  <div className="w-7 h-7 rounded-full bg-purple-500 text-white flex items-center justify-center text-xs font-medium border-2 border-white">
+                  <div className="w-6 h-6 rounded-full bg-indigo-500 text-white flex items-center justify-center text-[11px] font-medium border-2 border-white ring-2 ring-slate-200">
                     {(member.displayName || member.email || "U").charAt(0).toUpperCase()}
                   </div>
                 )}
               </div>
             ))}
             {assigneeMembers.length > 3 && (
-              <div className="w-7 h-7 rounded-full bg-gray-400 text-white flex items-center justify-center text-xs font-medium border-2 border-white">
+              <div className="w-6 h-6 rounded-full bg-slate-400 text-white flex items-center justify-center text-[11px] font-medium border-2 border-white ring-2 ring-slate-200">
                 +{assigneeMembers.length - 3}
               </div>
             )}
           </div>
         )}
       </div>
-
-      {/* Links indicator */}
-      {task.links.length > 0 && (
-        <div className="mt-2 text-xs text-gray-500 flex items-center gap-1">
-          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth={2}
-              d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"
-            />
-          </svg>
-          {task.links.length} link{task.links.length > 1 ? "s" : ""}
-        </div>
-      )}
-
-      {/* Mail attachments indicator */}
-      {task.mailAttachments.length > 0 && (
-        <div className="mt-1 text-xs text-gray-500 flex items-center gap-1">
-          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth={2}
-              d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"
-            />
-          </svg>
-          {task.mailAttachments.length} email{task.mailAttachments.length > 1 ? "s" : ""}
-        </div>
-      )}
     </div>
   )
 }

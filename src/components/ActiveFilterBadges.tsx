@@ -1,0 +1,185 @@
+// src/components/ActiveFilterBadges.tsx
+import type { UseTaskFiltersReturn } from "~/hooks/useTaskFilters"
+import type { QuickFilterPreset } from "~/types/filters"
+import { useUser } from "~/hooks/useUser"
+import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
+import { useProjects } from "~/hooks/useProjects"
+
+type ActiveFilterBadgesProps = {
+  filterControls: UseTaskFiltersReturn
+}
+
+const quickFilterLabels: Record<QuickFilterPreset, string> = {
+  my_tasks: "My Tasks",
+  unassigned: "Unassigned",
+  due_this_week: "Due This Week",
+  overdue: "Overdue",
+  high_priority: "High Priority"
+}
+
+export default function ActiveFilterBadges({ filterControls }: ActiveFilterBadgesProps) {
+  const { userDoc } = useUser()
+  const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
+  const { projects } = useProjects(userDoc?.activeWorkspaceId)
+  const { filters } = filterControls
+
+  const hasActiveFilters = filterControls.activeFilterCount > 0
+
+  if (!hasActiveFilters) return null
+
+  return (
+    <div className="px-6 pt-2">
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar rounded-2xl border border-slate-200 bg-white px-2 py-2 shadow-sm animate-[filter-bar-in_180ms_cubic-bezier(0.2,0.8,0.2,1)_both]">
+        {/* Search Query Chip */}
+        {filters.searchQuery && (
+          <Chip onRemove={filterControls.clearSearch} icon={<Magnifier size={14} />}>
+            {filters.searchQuery}
+          </Chip>
+        )}
+
+        {/* Quick Filter Chips */}
+        {filters.quickFilters.map((preset) => (
+          <Chip
+            key={preset}
+            onRemove={() => filterControls.toggleQuickFilter(preset)}
+          >
+            {quickFilterLabels[preset]}
+          </Chip>
+        ))}
+
+        {/* Status Filter Chip */}
+        {filters.statusFilter.length > 0 && (
+          <Chip
+            onRemove={() => {
+              filters.statusFilter.forEach((s) => filterControls.toggleStatus(s))
+            }}
+          >
+            Status: {filters.statusFilter.map((s) => s.replace("_", " ")).join(", ")}
+          </Chip>
+        )}
+
+        {/* Priority Filter Chip */}
+        {filters.priorityFilter.length > 0 && (
+          <Chip
+            onRemove={() => {
+              filters.priorityFilter.forEach((p) => filterControls.togglePriority(p))
+            }}
+          >
+            Priority: {filters.priorityFilter.join(", ")}
+          </Chip>
+        )}
+
+        {/* Assignee Filter Chip */}
+        {filters.assigneeFilter.length > 0 && (
+          <Chip
+            onRemove={() => {
+              filters.assigneeFilter.forEach((id) => filterControls.toggleAssignee(id))
+            }}
+          >
+            {filters.assigneeFilter
+              .map((id) => {
+                if (id === userDoc?.uid) return "Me"
+                const member = members.find((m) => m.userId === id)
+                return member?.displayName || member?.email || "Unknown"
+              })
+              .join(", ")}
+          </Chip>
+        )}
+
+        {/* Project Filter Chip */}
+        {filters.projectFilter.length > 0 && (
+          <Chip
+            onRemove={() => {
+              filters.projectFilter.forEach((id) => filterControls.toggleProject(id))
+            }}
+          >
+            {filters.projectFilter
+              .map((id) => {
+                const project = projects.find((p) => p.id === id)
+                return project?.name || "Unknown"
+              })
+              .join(", ")}
+          </Chip>
+        )}
+
+        {/* Tag Filter Chip */}
+        {filters.tagFilter.length > 0 && (
+          <Chip
+            onRemove={() => {
+              filters.tagFilter.forEach((tag) => filterControls.toggleTag(tag))
+            }}
+          >
+            {filters.tagFilter.join(", ")}
+          </Chip>
+        )}
+
+        {/* Date Filter Chip */}
+        {filters.dateFilter !== "any" && (
+          <Chip onRemove={() => filterControls.setDateFilter("any")}>
+            {filters.dateFilter === "today" && "Today"}
+            {filters.dateFilter === "this_week" && "This Week"}
+            {filters.dateFilter === "overdue" && "Overdue"}
+            {filters.dateFilter === "custom" && "Custom Date Range"}
+          </Chip>
+        )}
+
+        {/* Show Done Chip - only show when hiding (non-default state) */}
+        {!filters.showDone && (
+          <Chip onRemove={() => filterControls.setShowDone(true)}>
+            Hiding completed tasks
+          </Chip>
+        )}
+
+        {/* Clear All Button */}
+        <div className="ml-auto flex items-center gap-2">
+          <button
+            onClick={filterControls.clearAllFilters}
+            className="text-xs text-slate-600 hover:text-slate-900 underline underline-offset-2 transition-colors duration-[120ms] active:scale-95"
+          >
+            Clear all
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/* ---------- Chip Component ---------- */
+type ChipProps = {
+  children: React.ReactNode
+  onRemove: () => void
+  icon?: React.ReactNode
+}
+
+function Chip({ children, onRemove, icon }: ChipProps) {
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 ring-1 ring-slate-200 text-[12px] text-slate-700 px-2 py-1 whitespace-nowrap animate-[chip-in_120ms_cubic-bezier(0.34,1.56,0.64,1)_both]">
+      {icon}
+      {children}
+      <button
+        onClick={onRemove}
+        className="ml-1 grid place-items-center rounded-md p-0.5 text-slate-500 hover:bg-white/60 active:scale-95 transition-transform duration-[120ms]"
+        aria-label="Remove"
+      >
+        ×
+      </button>
+    </span>
+  )
+}
+
+/* ---------- Magnifier Icon ---------- */
+function Magnifier({ size = 16 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      className="text-slate-500"
+    >
+      <circle cx="11" cy="11" r="6.5" stroke="currentColor" strokeWidth="2" />
+      <path d="M20 20l-3.5-3.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  )
+}

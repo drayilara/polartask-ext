@@ -31,6 +31,7 @@ export type CreateTaskArgs = {
   description?: string
   priority?: TaskPriority
   status?: TaskStatus
+  color?: string | null
   startDate?: Date | null
   startTime?: string | null
   endDate?: Date | null

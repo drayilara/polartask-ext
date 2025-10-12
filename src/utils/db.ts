@@ -70,7 +70,7 @@ export type ProjectDoc = {
 // Tasks
 // -----------------
 export type TaskStatus = "not_started" | "in_progress" | "done"
-export type TaskPriority = "low" | "normal" | "high" | "urgent"
+export type TaskPriority = "standard" | "priority" | "urgent"
 
 export type SubtaskDoc = {
   id: string
@@ -370,7 +370,7 @@ export async function createTask(
     userId,
     title,
     description = "",
-    priority = "normal",
+    priority = "standard",
     status = "not_started",
     color = null,
     startDate = null,

@@ -3,6 +3,252 @@ import { taskAssignmentEmailHtml, taskCompletionEmailHtml, taskUpdateEmailHtml }
 import { sendMail, sendBatchMail } from "~/utils/sendMail"
 import { checkDueSoonTasks, checkOverdueTasks } from "~/utils/dueDateChecker"
 
+/**
+ * Format Slack message with blocks for better readability
+ */
+function formatSlackMessage(type: "support" | "feedback", data: any): any {
+  const isAnonymous = data.metadata.user.uid === "anonymous"
+  const userDisplay = isAnonymous
+    ? "Anonymous (from auth screen)"
+    : `${data.metadata.user.displayName || "Unknown"} (${data.metadata.user.email || "No email"})`
+
+  if (type === "support") {
+    const categoryLabels: Record<string, string> = {
+      bug_report: "🐛 Bug Report",
+      feature_request: "✨ Feature Request",
+      general_question: "❓ General Question",
+      account_issue: "👤 Account Issue",
+      technical_support: "🔧 Technical Support",
+    }
+
+    const categoryLabel = categoryLabels[data.category] || data.category
+
+    const blocks: any[] = [
+      {
+        type: "header",
+        text: {
+          type: "plain_text",
+          text: `New Support Request: ${categoryLabel}`,
+        },
+      },
+      {
+        type: "section",
+        text: {
+          type: "mrkdwn",
+          text: `*User:* ${userDisplay}`,
+        },
+      },
+      {
+        type: "section",
+        text: {
+          type: "mrkdwn",
+          text: `*Message:*\n${data.message}`,
+        },
+      },
+    ]
+
+    // Add workspace info if not anonymous
+    if (!isAnonymous && data.metadata.workspace.name) {
+      blocks.push({
+        type: "section",
+        fields: [
+          {
+            type: "mrkdwn",
+            text: `*Workspace:*\n${data.metadata.workspace.name}`,
+          },
+          {
+            type: "mrkdwn",
+            text: `*Role:*\n${data.metadata.workspace.role || "N/A"}`,
+          },
+        ],
+      })
+      blocks.push({
+        type: "section",
+        text: {
+          type: "mrkdwn",
+          text: `*Workspace ID:* ${data.metadata.workspace.id || "N/A"}`,
+        },
+      })
+    }
+
+    // Technical details
+    blocks.push({
+      type: "section",
+      fields: [
+        {
+          type: "mrkdwn",
+          text: `*Extension Version:*\n${data.metadata.extension.version}`,
+        },
+        {
+          type: "mrkdwn",
+          text: `*Platform:*\n${data.metadata.system.platform}`,
+        },
+      ],
+    })
+
+    blocks.push({
+      type: "section",
+      fields: [
+        {
+          type: "mrkdwn",
+          text: `*Browser:*\n${data.metadata.browser.language}`,
+        },
+        {
+          type: "mrkdwn",
+          text: `*Screen:*\n${data.metadata.browser.screenResolution}`,
+        },
+      ],
+    })
+
+    blocks.push({
+      type: "section",
+      fields: [
+        {
+          type: "mrkdwn",
+          text: `*Timezone:*\n${data.metadata.system.timezone}`,
+        },
+        {
+          type: "mrkdwn",
+          text: `*URL:*\n${data.metadata.context.currentURL.substring(0, 50)}${data.metadata.context.currentURL.length > 50 ? '...' : ''}`,
+        },
+      ],
+    })
+
+    // User agent (truncated)
+    blocks.push({
+      type: "section",
+      text: {
+        type: "mrkdwn",
+        text: `*User Agent:*\n\`${data.metadata.browser.userAgent.substring(0, 100)}${data.metadata.browser.userAgent.length > 100 ? '...' : ''}\``,
+      },
+    })
+
+    blocks.push({
+      type: "context",
+      elements: [
+        {
+          type: "mrkdwn",
+          text: `Request ID: ${data.requestId} | User ID: ${data.metadata.user.uid}`,
+        },
+      ],
+    })
+
+    return { blocks }
+  } else {
+    // Feedback
+    const blocks: any[] = [
+      {
+        type: "header",
+        text: {
+          type: "plain_text",
+          text: "💬 New Feedback",
+        },
+      },
+      {
+        type: "section",
+        text: {
+          type: "mrkdwn",
+          text: `*User:* ${userDisplay}`,
+        },
+      },
+      {
+        type: "section",
+        text: {
+          type: "mrkdwn",
+          text: `*Feedback:*\n${data.message}`,
+        },
+      },
+    ]
+
+    // Add workspace info if not anonymous
+    if (!isAnonymous && data.metadata.workspace.name) {
+      blocks.push({
+        type: "section",
+        fields: [
+          {
+            type: "mrkdwn",
+            text: `*Workspace:*\n${data.metadata.workspace.name}`,
+          },
+          {
+            type: "mrkdwn",
+            text: `*Role:*\n${data.metadata.workspace.role || "N/A"}`,
+          },
+        ],
+      })
+      blocks.push({
+        type: "section",
+        text: {
+          type: "mrkdwn",
+          text: `*Workspace ID:* ${data.metadata.workspace.id || "N/A"}`,
+        },
+      })
+    }
+
+    // Technical details
+    blocks.push({
+      type: "section",
+      fields: [
+        {
+          type: "mrkdwn",
+          text: `*Extension Version:*\n${data.metadata.extension.version}`,
+        },
+        {
+          type: "mrkdwn",
+          text: `*Platform:*\n${data.metadata.system.platform}`,
+        },
+      ],
+    })
+
+    blocks.push({
+      type: "section",
+      fields: [
+        {
+          type: "mrkdwn",
+          text: `*Browser:*\n${data.metadata.browser.language}`,
+        },
+        {
+          type: "mrkdwn",
+          text: `*Screen:*\n${data.metadata.browser.screenResolution}`,
+        },
+      ],
+    })
+
+    blocks.push({
+      type: "section",
+      fields: [
+        {
+          type: "mrkdwn",
+          text: `*Timezone:*\n${data.metadata.system.timezone}`,
+        },
+        {
+          type: "mrkdwn",
+          text: `*URL:*\n${data.metadata.context.currentURL.substring(0, 50)}${data.metadata.context.currentURL.length > 50 ? '...' : ''}`,
+        },
+      ],
+    })
+
+    // User agent (truncated)
+    blocks.push({
+      type: "section",
+      text: {
+        type: "mrkdwn",
+        text: `*User Agent:*\n\`${data.metadata.browser.userAgent.substring(0, 100)}${data.metadata.browser.userAgent.length > 100 ? '...' : ''}\``,
+      },
+    })
+
+    blocks.push({
+      type: "context",
+      elements: [
+        {
+          type: "mrkdwn",
+          text: `Feedback ID: ${data.feedbackId} | User ID: ${data.metadata.user.uid}`,
+        },
+      ],
+    })
+
+    return { blocks }
+  }
+}
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   switch (msg?.type) {
@@ -209,6 +455,52 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         } catch (e: any) {
           console.error("[BG] SEND_TASK_UPDATE_NOTIFICATION failed:", e?.message || e)
           sendResponse({ ok: false, error: e?.message || "Failed to send update notification" })
+        }
+      })()
+      return true
+
+    case "SEND_SLACK_NOTIFICATION":
+      console.log("[BG] SEND_SLACK_NOTIFICATION message received:", msg.payload)
+
+      ;(async () => {
+        try {
+          const { type, data } = msg.payload
+
+          // Get webhook URL from environment
+          const webhookUrl = type === "support"
+            ? process.env.PLASMO_PUBLIC_SLACK_SUPPORT_URL
+            : process.env.PLASMO_PUBLIC_SLACK_FEEDBACK_URL
+
+          if (!webhookUrl) {
+            console.error("[BG] Slack webhook URL not configured for type:", type)
+            sendResponse({ ok: false, error: "Slack webhook not configured" })
+            return
+          }
+
+          // Format Slack message
+          const slackMessage = formatSlackMessage(type, data)
+
+          console.log("[BG] Sending to Slack:", { type, webhookUrl: webhookUrl.substring(0, 30) + "..." })
+
+          const response = await fetch(webhookUrl, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(slackMessage),
+          })
+
+          if (!response.ok) {
+            const text = await response.text().catch(() => "")
+            console.error("[BG] Slack webhook failed:", { status: response.status, text })
+            throw new Error(`Slack webhook failed: ${response.status}`)
+          }
+
+          console.log("[BG] Slack notification sent successfully")
+          sendResponse({ ok: true })
+        } catch (e: any) {
+          console.error("[BG] SEND_SLACK_NOTIFICATION failed:", e?.message || e)
+          sendResponse({ ok: false, error: e?.message || "Failed to send Slack notification" })
         }
       })()
       return true

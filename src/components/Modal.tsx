@@ -21,22 +21,15 @@ export default function Modal({ open, onClose, ariaLabel, children }: ModalProps
       {/* Backdrop */}
       <div
         onClick={onClose}
-        className="absolute inset-0 bg-black/50 transition-opacity duration-300 ease-out"
+        className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm animate-[fade-in_var(--motion-d2)_var(--ease-standard)_both]"
       />
 
       {/* Panel */}
-      <div
-        className="
-          relative z-10 w-full max-w-4xl mx-4 rounded-2xl bg-white shadow-xl
-          transform transition-all duration-300 ease-out
-          scale-95 opacity-0
-          data-[open=true]:scale-100 data-[open=true]:opacity-100
-          max-h-[90vh] overflow-y-auto
-        "
-        data-open={open}
-      >
-        <div className="p-6">
-          {children}
+      <div className="absolute inset-0 grid place-items-center p-4">
+        <div className="w-full max-w-4xl rounded-2xl border border-slate-200 bg-white shadow-[0_10px_24px_rgba(0,0,0,0.10)] animate-[scale-in_var(--motion-d3)_var(--ease-standard)_both] max-h-[90vh] overflow-y-auto">
+          <div className="p-6">
+            {children}
+          </div>
         </div>
       </div>
     </div>

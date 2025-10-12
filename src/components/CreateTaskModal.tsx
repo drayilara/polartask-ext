@@ -1,11 +1,33 @@
 // CreateTaskModal.tsx
-import { useState, useEffect } from "react"
+import { useState, useEffect, useMemo } from "react"
 import { Disclosure } from "@headlessui/react"
 import Modal from "./Modal"
 import { useUser } from "~/hooks/useUser"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
-import { getTagColor } from "~/utils/tagColors"
 import type { TaskStatus, TaskPriority, SubtaskDoc, LinkDoc, MailAttachmentDoc, TaskDoc } from "~/utils/db"
+
+/* ---------- Color Palette ---------- */
+const COLOR_PALETTE = [
+  { id: "rose", label: "Urgent", style: { background: "#fecdd3", boxShadow: "inset 0 0 0 2px #fda4af" } },
+  { id: "sky", label: "Default", style: { background: "#bae6fd", boxShadow: "inset 0 0 0 2px #7dd3fc" } },
+  { id: "emerald", label: "Success", style: { background: "#bbf7d0", boxShadow: "inset 0 0 0 2px #86efac" } },
+]
+
+/* ---------- Priority Migration ---------- */
+// Map old 4-level priority values to new 3-level system
+const migratePriority = (priority: any): TaskPriority => {
+  const map: Record<string, TaskPriority> = {
+    // Old values → New values
+    low: "standard",
+    normal: "standard",
+    high: "priority",
+    // New values (identity mapping)
+    standard: "standard",
+    priority: "priority",
+    urgent: "urgent"
+  }
+  return map[priority] || "standard"
+}
 
 type TaskFormData = {
   title: string
@@ -28,8 +50,10 @@ type CreateTaskModalProps = {
   open: boolean
   status: TaskStatus
   task?: TaskDoc | null // Optional task for edit mode
+  projects?: Array<{ id: string; name: string }> // Optional projects list (for My Tasks view)
+  defaultProjectId?: string | null // Pre-selected project
   onClose: () => void
-  onCreate: (data: TaskFormData) => Promise<void>
+  onCreate: (data: TaskFormData & { projectId?: string }) => Promise<void>
   onUpdate?: (taskId: string, data: Partial<TaskFormData>) => Promise<void>
 }
 
@@ -37,6 +61,8 @@ export default function CreateTaskModal({
   open,
   status,
   task,
+  projects,
+  defaultProjectId,
   onClose,
   onCreate,
   onUpdate
@@ -63,7 +89,8 @@ export default function CreateTaskModal({
 
   const [title, setTitle] = useState("")
   const [description, setDescription] = useState("")
-  const [priority, setPriority] = useState<TaskPriority>("normal")
+  const [priority, setPriority] = useState<TaskPriority>("standard")
+  const [taskStatus, setTaskStatus] = useState<TaskStatus>(status)
   const [color, setColor] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
 
@@ -84,6 +111,9 @@ export default function CreateTaskModal({
   // Assignees state
   const [assignees, setAssignees] = useState<string[]>([])
 
+  // Project state (for My Tasks view)
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null)
+
   // Links state
   const [links, setLinks] = useState<LinkDoc[]>([])
   const [linkTitle, setLinkTitle] = useState("")
@@ -98,7 +128,8 @@ export default function CreateTaskModal({
       setEditingTaskId(task.id)
       setTitle(task.title || "")
       setDescription(task.description || "")
-      setPriority(task.priority || "normal")
+      setPriority(migratePriority(task.priority))
+      setTaskStatus(task.status || status)
       setColor(task.color || null)
       setSubtasks(task.subtasks || [])
       setTags(task.tags || [])
@@ -109,12 +140,14 @@ export default function CreateTaskModal({
       setAssignees(task.assignees || [])
       setLinks(task.links || [])
       setMailAttachments(task.mailAttachments || [])
+      setSelectedProjectId(task.projectId || null)
     } else {
       // Reset to defaults for create mode
       setEditingTaskId(null)
       setTitle("")
       setDescription("")
-      setPriority("normal")
+      setPriority("standard")
+      setTaskStatus(status)
       setColor(null)
       setSubtasks([])
       setTags([])
@@ -125,8 +158,9 @@ export default function CreateTaskModal({
       setAssignees([])
       setLinks([])
       setMailAttachments([])
+      setSelectedProjectId(defaultProjectId || null)
     }
-  }, [task])
+  }, [task, defaultProjectId])
 
   // Subtask handlers
   const addSubtask = () => {
@@ -213,7 +247,7 @@ export default function CreateTaskModal({
           title: title.trim(),
           description: description.trim(),
           priority,
-          status,
+          status: taskStatus,
           color,
           subtasks,
           links,
@@ -231,7 +265,7 @@ export default function CreateTaskModal({
           title: title.trim(),
           description: description.trim(),
           priority,
-          status,
+          status: taskStatus,
           color,
           subtasks,
           links,
@@ -241,14 +275,15 @@ export default function CreateTaskModal({
           endDate: endDate ? new Date(endDate) : null,
           endTime: endTime || null,
           assignees,
-          tags
+          tags,
+          projectId: selectedProjectId || undefined
         })
       }
       // Reset form
       setEditingTaskId(null)
       setTitle("")
       setDescription("")
-      setPriority("normal")
+      setPriority("standard")
       setColor(null)
       setSubtasks([])
       setSubtaskInput("")
@@ -262,6 +297,7 @@ export default function CreateTaskModal({
       setLinks([])
       setLinkTitle("")
       setLinkUrl("")
+      setSelectedProjectId(null)
       onClose()
     } catch (error) {
       console.error(isEditMode ? "Failed to update task:" : "Failed to create task:", error)
@@ -275,7 +311,7 @@ export default function CreateTaskModal({
       setEditingTaskId(null)
       setTitle("")
       setDescription("")
-      setPriority("normal")
+      setPriority("standard")
       setColor(null)
       setSubtasks([])
       setSubtaskInput("")
@@ -289,33 +325,33 @@ export default function CreateTaskModal({
       setLinks([])
       setLinkTitle("")
       setLinkUrl("")
+      setSelectedProjectId(null)
       setCopiedLinkId(null)
       onClose()
     }
   }
 
+  // Calculate subtask progress
+  const subtaskProgress = useMemo(() => {
+    const total = subtasks.length || 1
+    const done = subtasks.filter((st) => st.completed).length
+    return { done, total, pct: Math.round((done / total) * 100) }
+  }, [subtasks])
+
   return (
     <Modal open={open} onClose={handleClose} ariaLabel={isEditMode ? "Edit Task" : "Create Task"}>
-      <div className="space-y-5">
-        <h2 className="text-xl font-semibold text-gray-900">
-          {isEditMode ? "Edit Task" : "Create New Task"}
-        </h2>
-
-        {/* 2-Column Layout */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Left Column - Core Fields */}
-          <div className="space-y-4">
-            {/* Title */}
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Title *
-              </label>
+      <div className="flex flex-col max-h-[85vh]">
+        {/* Header with title, progress, and actions */}
+        <div className="flex items-start justify-between gap-3 pb-4 border-b border-slate-200">
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            <CardColorDot id={color} size={40} />
+            <div className="min-w-0 flex-1">
               <input
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="Task title"
-                className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500"
+                className="w-full bg-transparent text-lg font-semibold text-slate-900 outline-none placeholder:text-slate-400"
                 autoFocus
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey) {
@@ -324,228 +360,252 @@ export default function CreateTaskModal({
                   }
                 }}
               />
-            </div>
-
-            {/* Description */}
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Description
-              </label>
-              <textarea
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder="Add a description..."
-                rows={4}
-                className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500 resize-none"
-              />
-            </div>
-
-            {/* Priority */}
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Priority
-              </label>
-              <select
-                value={priority}
-                onChange={(e) => setPriority(e.target.value as TaskPriority)}
-                className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500"
-              >
-                <option value="low">Low</option>
-                <option value="normal">Normal</option>
-                <option value="high">High</option>
-                <option value="urgent">Urgent</option>
-              </select>
-            </div>
-
-            {/* Card Color */}
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Card Color (Optional)
-              </label>
-              <div className="flex gap-2 items-center">
-                {["red", "orange", "yellow", "green", "blue", "purple", "pink", "gray"].map((colorOption) => (
-                  <button
-                    key={colorOption}
-                    type="button"
-                    onClick={() => setColor(color === colorOption ? null : colorOption)}
-                    className={`w-8 h-8 rounded-full border-2 transition-all ${
-                      color === colorOption ? "border-gray-900 scale-110" : "border-gray-300"
-                    }`}
-                    style={{
-                      backgroundColor: {
-                        red: "#fee2e2",
-                        orange: "#ffedd5",
-                        yellow: "#fef9c3",
-                        green: "#dcfce7",
-                        blue: "#dbeafe",
-                        purple: "#f3e8ff",
-                        pink: "#fce7f3",
-                        gray: "#f3f4f6"
-                      }[colorOption]
-                    }}
-                    title={colorOption}
-                  />
-                ))}
-                {color && (
-                  <button
-                    type="button"
-                    onClick={() => setColor(null)}
-                    className="text-xs text-gray-500 hover:text-gray-700 underline ml-2"
-                  >
-                    Clear
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Tags */}
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Tags
-              </label>
-              <div className="space-y-2">
-                {/* Tags list */}
-                {tags.length > 0 && (
-                  <div className="flex flex-wrap gap-1 mb-2">
-                    {tags.map((tag) => {
-                      const tagColor = getTagColor(tag)
-                      return (
-                        <span
-                          key={tag}
-                          className={`inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full ${tagColor.bg} ${tagColor.text}`}
-                        >
-                          {tag}
-                          <button
-                            onClick={() => removeTag(tag)}
-                            className="hover:opacity-80"
-                            type="button"
-                          >
-                            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                              <path
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                strokeWidth={2}
-                                d="M6 18L18 6M6 6l12 12"
-                              />
-                            </svg>
-                          </button>
-                        </span>
-                      )
-                    })}
-                  </div>
-                )}
-                {/* Add tag input */}
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={tagInput}
-                    onChange={(e) => setTagInput(e.target.value)}
-                    placeholder="Add a tag..."
-                    className="flex-1 px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500"
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault()
-                        addTag()
-                      }
-                    }}
-                  />
-                  <button
-                    onClick={addTag}
-                    disabled={!tagInput.trim()}
-                    className="px-3 py-2 text-sm bg-purple-100 text-purple-700 rounded-lg hover:bg-purple-200 disabled:opacity-50 disabled:cursor-not-allowed"
-                    type="button"
-                  >
-                    Add
-                  </button>
-                </div>
+              <div className="mt-1 flex items-center gap-2 text-xs text-slate-500">
+                <ProgressRing value={subtaskProgress.pct} size={16} />
+                <span>{subtaskProgress.done}/{subtaskProgress.total} subtasks</span>
+                <span>•</span>
+                <span className="inline-flex items-center gap-1">
+                  <CalendarMini />
+                  {endDate || "No date"}
+                </span>
               </div>
             </div>
           </div>
-
-          {/* Right Column - Subtasks */}
-          <div className="space-y-4">
-            {/* Subtasks */}
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Subtasks
-              </label>
-              <div className="space-y-2">
-                {/* Subtasks list */}
-                {subtasks.length > 0 && (
-                  <div className="space-y-1 mb-2 max-h-64 overflow-y-auto border border-gray-200 rounded-lg p-2">
-                    {subtasks.map((subtask) => (
-                      <div
-                        key={subtask.id}
-                        className="flex items-center gap-2 p-2 hover:bg-gray-50 rounded"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={subtask.completed}
-                          onChange={() => toggleSubtask(subtask.id)}
-                          className="w-4 h-4 text-purple-600 rounded focus:ring-purple-500"
-                        />
-                        <span
-                          className={`flex-1 text-sm ${
-                            subtask.completed ? "line-through text-gray-400" : "text-gray-900"
-                          }`}
-                        >
-                          {subtask.title}
-                        </span>
-                        <button
-                          onClick={() => removeSubtask(subtask.id)}
-                          className="text-gray-400 hover:text-red-600"
-                          type="button"
-                        >
-                          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              strokeWidth={2}
-                              d="M6 18L18 6M6 6l12 12"
-                            />
-                          </svg>
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {/* Add subtask input */}
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={subtaskInput}
-                    onChange={(e) => setSubtaskInput(e.target.value)}
-                    placeholder="Add a subtask..."
-                    className="flex-1 px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500"
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault()
-                        addSubtask()
-                      }
-                    }}
-                  />
-                  <button
-                    onClick={addSubtask}
-                    disabled={!subtaskInput.trim()}
-                    className="px-3 py-2 text-sm bg-purple-100 text-purple-700 rounded-lg hover:bg-purple-200 disabled:opacity-50 disabled:cursor-not-allowed"
-                    type="button"
-                  >
-                    Add
-                  </button>
-                </div>
-              </div>
-            </div>
+          <div className="flex items-center gap-2 flex-shrink-0">
+            <button
+              onClick={handleClose}
+              disabled={isSubmitting}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-400"
+            >
+              Cancel
+            </button>
+            <button
+              onClick={handleSubmit}
+              disabled={!title.trim() || isSubmitting || (projects && projects.length > 0 && !isEditMode && !selectedProjectId)}
+              className="rounded-xl bg-indigo-600 px-3.5 py-1.5 text-sm font-medium text-white shadow hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-400"
+            >
+              {isSubmitting ? (isEditMode ? "Updating..." : "Creating...") : (isEditMode ? "Update Task" : "Create Task")}
+            </button>
           </div>
         </div>
 
-        {/* Progressive Disclosure Sections */}
-        <div className="space-y-2 border-t pt-4">
-          {/* Dates & Time Section */}
-          <Disclosure>
-            {({ open }) => (
-              <div className="border border-gray-200 rounded-lg">
-                <Disclosure.Button className="flex justify-between items-center w-full px-4 py-3 text-left hover:bg-gray-50">
-                  <span className="text-sm font-medium text-gray-700 flex items-center gap-2">
+        {/* Two Column Layout */}
+        <div className="grid grid-cols-1 md:grid-cols-[1fr_320px] gap-4 mt-4 flex-1 overflow-y-auto">
+          {/* Left Column - Description & Subtasks */}
+          <div className="space-y-4">
+            {/* Description */}
+            <label className="grid gap-1">
+              <span className="text-sm text-slate-700">Description</span>
+              <textarea
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Add more context..."
+                className="min-h-[104px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400 resize-none"
+              />
+            </label>
+
+            {/* Subtasks Section */}
+            <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+              <header className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                  <ProgressRing value={subtaskProgress.pct} />
+                  Subtasks
+                </h3>
+                <span className="text-xs text-slate-500">{subtaskProgress.pct}%</span>
+              </header>
+              <ul className="mt-2 space-y-2">
+                {subtasks.map((subtask) => (
+                  <li
+                    key={subtask.id}
+                    className="group flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 shadow-sm animate-item-in"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={subtask.completed}
+                      onChange={() => toggleSubtask(subtask.id)}
+                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-400"
+                    />
+                    <input
+                      value={subtask.title}
+                      onChange={(e) =>
+                        setSubtasks((prev) =>
+                          prev.map((st) => (st.id === subtask.id ? { ...st, title: e.target.value } : st))
+                        )
+                      }
+                      className={`flex-1 bg-transparent text-sm outline-none ${
+                        subtask.completed ? "line-through text-slate-400" : "text-slate-900"
+                      }`}
+                    />
+                    <button
+                      onClick={() => removeSubtask(subtask.id)}
+                      className="opacity-0 group-hover:opacity-100 transition-opacity p-1.5 rounded-lg text-slate-500 hover:bg-slate-100"
+                      aria-label="Remove subtask"
+                      type="button"
+                    >
+                      ×
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              {/* Add subtask */}
+              <div className="mt-2 flex items-center gap-2">
+                <input
+                  value={subtaskInput}
+                  onChange={(e) => setSubtaskInput(e.target.value)}
+                  placeholder="Add a subtask..."
+                  className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault()
+                      addSubtask()
+                    }
+                  }}
+                />
+                <button
+                  onClick={addSubtask}
+                  disabled={!subtaskInput.trim()}
+                  className="rounded-xl bg-slate-900 text-white text-sm px-3 py-2 hover:bg-slate-800 disabled:opacity-50"
+                  type="button"
+                >
+                  Add
+                </button>
+              </div>
+            </section>
+          </div>
+
+          {/* Right Column - All Fields */}
+          <div className="space-y-4">
+            {/* Priority */}
+            <label className="grid gap-1">
+              <span className="text-sm text-slate-700">Priority</span>
+              <select
+                value={priority}
+                onChange={(e) => setPriority(e.target.value as TaskPriority)}
+                className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400"
+              >
+                <option value="standard">Standard</option>
+                <option value="priority">Priority</option>
+                <option value="urgent">Urgent</option>
+              </select>
+            </label>
+
+            {/* Status */}
+            <label className="grid gap-1">
+              <span className="text-sm text-slate-700">Status</span>
+              <select
+                value={taskStatus}
+                onChange={(e) => setTaskStatus(e.target.value as TaskStatus)}
+                className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400"
+              >
+                <option value="not_started">Not Started</option>
+                <option value="in_progress">In Progress</option>
+                <option value="done">Done</option>
+              </select>
+            </label>
+
+            {/* Project - only show if projects are provided (My Tasks view) */}
+            {projects && projects.length > 0 && !isEditMode && (
+              <label className="grid gap-1">
+                <span className="text-sm text-slate-700">
+                  Project <span className="text-rose-600">*</span>
+                </span>
+                <select
+                  value={selectedProjectId || ""}
+                  onChange={(e) => setSelectedProjectId(e.target.value || null)}
+                  className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400"
+                  required
+                >
+                  <option value="">Select a project...</option>
+                  {projects.map((project) => (
+                    <option key={project.id} value={project.id}>
+                      {project.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            {/* Card Color */}
+            <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Card Color{" "}
+                  <span className="text-xs text-slate-500 font-normal">(Optional)</span>
+                </h3>
+                <button
+                  onClick={() => setColor(null)}
+                  className="text-xs text-slate-600 hover:text-slate-900 underline underline-offset-2"
+                  type="button"
+                >
+                  Clear
+                </button>
+              </div>
+              <div className="mt-2 grid grid-cols-3 gap-3 justify-items-center">
+                {COLOR_PALETTE.map((c) => (
+                  <ColorSwatch
+                    key={c.id}
+                    color={c}
+                    active={color === c.id}
+                    onPick={() => setColor(color === c.id ? null : c.id)}
+                  />
+                ))}
+              </div>
+            </section>
+
+            {/* Tags */}
+            <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+              <h3 className="text-sm font-semibold text-slate-900">Tags</h3>
+              <div className="mt-2 flex items-center gap-2">
+                <input
+                  value={tagInput}
+                  onChange={(e) => setTagInput(e.target.value)}
+                  placeholder="Add a tag..."
+                  className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault()
+                      addTag()
+                    }
+                  }}
+                />
+                <button
+                  onClick={addTag}
+                  disabled={!tagInput.trim()}
+                  className="rounded-xl bg-slate-900 text-white text-sm px-3 py-2 hover:bg-slate-800 disabled:opacity-50"
+                  type="button"
+                >
+                  Add
+                </button>
+              </div>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {tags.map((tag) => (
+                  <span
+                    key={tag}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] rounded-full bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200"
+                  >
+                    {tag}
+                    <button
+                      onClick={() => removeTag(tag)}
+                      className="hover:opacity-80 transition-opacity"
+                      type="button"
+                      aria-label="Remove tag"
+                    >
+                      <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                      </svg>
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </section>
+
+            {/* Dates & Time Section */}
+            <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+              <Disclosure>
+                {({ open }) => (
+                  <>
+                    <Disclosure.Button className="flex justify-between items-center w-full px-3 py-2 text-left hover:bg-slate-50 rounded-xl transition-colors duration-d1">
+                  <span className="text-sm font-medium text-slate-700 flex items-center gap-2">
                     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path
                         strokeLinecap="round"
@@ -556,72 +616,74 @@ export default function CreateTaskModal({
                     </svg>
                     Dates & Time
                     {(startDate || endDate) && (
-                      <span className="text-xs text-purple-600 font-normal">
+                      <span className="text-xs text-indigo-600 font-normal">
                         {startDate || endDate ? "✓" : ""}
                       </span>
                     )}
                   </span>
                   <svg
-                    className={`w-5 h-5 text-gray-500 transition-transform ${open ? "rotate-180" : ""}`}
+                    className={`w-5 h-5 text-slate-500 transition-transform duration-d1 ${open ? "rotate-180" : ""}`}
                     fill="none"
                     stroke="currentColor"
                     viewBox="0 0 24 24"
                   >
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                  </svg>
-                </Disclosure.Button>
-                <Disclosure.Panel className="px-4 pb-4 space-y-3">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                    </svg>
+                  </Disclosure.Button>
+                  <Disclosure.Panel className="mt-2 space-y-3">
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs font-medium text-gray-600 mb-1">Start Date</label>
+                      <label className="block text-xs font-medium text-slate-600 mb-1">Start Date</label>
                       <input
                         type="date"
                         value={startDate}
                         onChange={(e) => setStartDate(e.target.value)}
-                        className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400 transition-shadow duration-d1"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-gray-600 mb-1">Start Time</label>
+                      <label className="block text-xs font-medium text-slate-600 mb-1">Start Time</label>
                       <input
                         type="time"
                         value={startTime}
                         onChange={(e) => setStartTime(e.target.value)}
-                        className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400 transition-shadow duration-d1"
                       />
                     </div>
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs font-medium text-gray-600 mb-1">End Date</label>
+                      <label className="block text-xs font-medium text-slate-600 mb-1">End Date</label>
                       <input
                         type="date"
                         value={endDate}
                         onChange={(e) => setEndDate(e.target.value)}
-                        className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400 transition-shadow duration-d1"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-gray-600 mb-1">End Time</label>
+                      <label className="block text-xs font-medium text-slate-600 mb-1">End Time</label>
                       <input
                         type="time"
                         value={endTime}
                         onChange={(e) => setEndTime(e.target.value)}
-                        className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400 transition-shadow duration-d1"
                       />
                     </div>
                   </div>
                 </Disclosure.Panel>
-              </div>
+                  </>
             )}
           </Disclosure>
+            </section>
 
-          {/* Assignees Section */}
-          <Disclosure>
+            {/* Assignees Section */}
+            <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+              <Disclosure>
             {({ open }) => (
-              <div className="border border-gray-200 rounded-lg">
-                <Disclosure.Button className="flex justify-between items-center w-full px-4 py-3 text-left hover:bg-gray-50">
-                  <span className="text-sm font-medium text-gray-700 flex items-center gap-2">
+              <>
+                <Disclosure.Button className="flex justify-between items-center w-full px-3 py-2 text-left hover:bg-slate-50 rounded-xl transition-colors duration-d1">
+                  <span className="text-sm font-medium text-slate-700 flex items-center gap-2">
                     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path
                         strokeLinecap="round"
@@ -632,13 +694,13 @@ export default function CreateTaskModal({
                     </svg>
                     Assignees
                     {assignees.length > 0 && (
-                      <span className="text-xs text-purple-600 font-normal">
+                      <span className="text-xs text-indigo-600 font-normal">
                         ({assignees.length})
                       </span>
                     )}
                   </span>
                   <svg
-                    className={`w-5 h-5 text-gray-500 transition-transform ${open ? "rotate-180" : ""}`}
+                    className={`w-5 h-5 text-slate-500 transition-transform duration-d1 ${open ? "rotate-180" : ""}`}
                     fill="none"
                     stroke="currentColor"
                     viewBox="0 0 24 24"
@@ -646,11 +708,11 @@ export default function CreateTaskModal({
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
                   </svg>
                 </Disclosure.Button>
-                <Disclosure.Panel className="px-4 pb-4">
+                <Disclosure.Panel className="mt-2 space-y-3">
                   {/* Selected Assignees Display */}
                   {assignees.length > 0 && (
-                    <div className="mb-3 pb-3 border-b border-gray-200">
-                      <div className="text-xs font-medium text-gray-600 mb-2">Selected:</div>
+                    <div className="mb-3 pb-3 border-b border-slate-200">
+                      <div className="text-xs font-medium text-slate-600 mb-2">Selected:</div>
                       <div className="flex flex-wrap gap-2">
                         {assignees.map((userId) => {
                           const member = members.find((m) => m.userId === userId)
@@ -658,7 +720,7 @@ export default function CreateTaskModal({
                           return (
                             <div
                               key={userId}
-                              className="inline-flex items-center gap-2 px-2 py-1.5 bg-purple-50 border border-purple-200 rounded-lg"
+                              className="inline-flex items-center gap-2 px-2 py-1.5 bg-indigo-50 border border-indigo-200 rounded-lg"
                             >
                               {member.photoURL ? (
                                 <img
@@ -667,16 +729,16 @@ export default function CreateTaskModal({
                                   className="w-5 h-5 rounded-full object-cover"
                                 />
                               ) : (
-                                <div className="w-5 h-5 rounded-full bg-purple-500 text-white flex items-center justify-center text-xs font-medium">
+                                <div className="w-5 h-5 rounded-full bg-indigo-500 text-white flex items-center justify-center text-xs font-medium">
                                   {(member.displayName || member.email || "U").charAt(0).toUpperCase()}
                                 </div>
                               )}
-                              <span className="text-xs font-medium text-gray-900">
+                              <span className="text-xs font-medium text-slate-900">
                                 {getUserDisplayName(member)}
                               </span>
                               <button
                                 onClick={() => toggleAssignee(userId)}
-                                className="text-purple-600 hover:text-purple-800"
+                                className="text-indigo-600 hover:text-indigo-800 transition-colors duration-d1"
                                 type="button"
                               >
                                 <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -697,7 +759,7 @@ export default function CreateTaskModal({
 
                   {/* All Members List */}
                   {members.length === 0 ? (
-                    <div className="text-sm text-gray-500 py-2">
+                    <div className="text-sm text-slate-500 py-2">
                       No workspace members available
                     </div>
                   ) : (
@@ -705,13 +767,13 @@ export default function CreateTaskModal({
                       {members.map((member) => (
                         <label
                           key={member.userId}
-                          className="flex items-center gap-3 p-2 hover:bg-gray-50 rounded cursor-pointer"
+                          className="flex items-center gap-3 p-2 hover:bg-slate-50 rounded-lg cursor-pointer transition-colors duration-d1"
                         >
                           <input
                             type="checkbox"
                             checked={assignees.includes(member.userId)}
                             onChange={() => toggleAssignee(member.userId)}
-                            className="w-4 h-4 text-purple-600 rounded focus:ring-purple-500"
+                            className="w-4 h-4 text-indigo-600 rounded focus:ring-indigo-400"
                           />
                           <div className="flex items-center gap-2 flex-1">
                             {member.photoURL ? (
@@ -721,17 +783,17 @@ export default function CreateTaskModal({
                                 className="w-6 h-6 rounded-full"
                               />
                             ) : (
-                              <div className="w-6 h-6 rounded-full bg-purple-500 text-white flex items-center justify-center text-xs font-medium">
+                              <div className="w-6 h-6 rounded-full bg-indigo-500 text-white flex items-center justify-center text-xs font-medium">
                                 {(member.displayName || member.email || "U").charAt(0).toUpperCase()}
                               </div>
                             )}
                             <div className="flex-1 min-w-0">
-                              <div className="text-sm font-medium text-gray-900 truncate">
+                              <div className="text-sm font-medium text-slate-900 truncate">
                                 {getUserDisplayName(member)}
                               </div>
                             </div>
                             {member.role === "owner" && (
-                              <span className="text-xs px-2 py-0.5 bg-purple-100 text-purple-700 rounded">
+                              <span className="text-xs px-2 py-0.5 bg-indigo-50 text-indigo-700 rounded-full ring-1 ring-indigo-200">
                                 Owner
                               </span>
                             )}
@@ -741,16 +803,18 @@ export default function CreateTaskModal({
                     </div>
                   )}
                 </Disclosure.Panel>
-              </div>
+                  </>
             )}
           </Disclosure>
+            </section>
 
-          {/* Links Section */}
-          <Disclosure>
+            {/* Links Section */}
+            <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+              <Disclosure>
             {({ open }) => (
-              <div className="border border-gray-200 rounded-lg">
-                <Disclosure.Button className="flex justify-between items-center w-full px-4 py-3 text-left hover:bg-gray-50">
-                  <span className="text-sm font-medium text-gray-700 flex items-center gap-2">
+              <>
+                <Disclosure.Button className="flex justify-between items-center w-full px-3 py-2 text-left hover:bg-slate-50 rounded-xl transition-colors duration-d1">
+                  <span className="text-sm font-medium text-slate-700 flex items-center gap-2">
                     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path
                         strokeLinecap="round"
@@ -761,13 +825,13 @@ export default function CreateTaskModal({
                     </svg>
                     Links
                     {links.length > 0 && (
-                      <span className="text-xs text-purple-600 font-normal">
+                      <span className="text-xs text-indigo-600 font-normal">
                         ({links.length})
                       </span>
                     )}
                   </span>
                   <svg
-                    className={`w-5 h-5 text-gray-500 transition-transform ${open ? "rotate-180" : ""}`}
+                    className={`w-5 h-5 text-slate-500 transition-transform duration-d1 ${open ? "rotate-180" : ""}`}
                     fill="none"
                     stroke="currentColor"
                     viewBox="0 0 24 24"
@@ -775,7 +839,7 @@ export default function CreateTaskModal({
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
                   </svg>
                 </Disclosure.Button>
-                <Disclosure.Panel className="px-4 pb-4">
+                <Disclosure.Panel className="mt-2 space-y-3">
                   <div className="space-y-2">
                     {/* Links list */}
                     {links.length > 0 && (
@@ -783,9 +847,9 @@ export default function CreateTaskModal({
                         {links.map((link) => (
                           <div
                             key={link.id}
-                            className="flex items-start gap-2 p-3 border border-gray-200 rounded-lg hover:bg-gray-50"
+                            className="flex items-start gap-2 p-3 border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors duration-d1"
                           >
-                            <svg className="w-4 h-4 mt-0.5 text-purple-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <svg className="w-4 h-4 mt-0.5 text-indigo-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                               <path
                                 strokeLinecap="round"
                                 strokeLinejoin="round"
@@ -794,14 +858,14 @@ export default function CreateTaskModal({
                               />
                             </svg>
                             <div className="flex-1 min-w-0">
-                              <div className="text-sm font-medium text-gray-900 mb-0.5">
+                              <div className="text-sm font-medium text-slate-900 mb-0.5 truncate">
                                 {link.title}
                               </div>
                               <a
                                 href={link.url}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="text-xs text-purple-600 hover:text-purple-700 underline break-all"
+                                className="text-xs text-indigo-600 hover:text-indigo-700 underline break-words transition-colors duration-d1"
                               >
                                 {link.url}
                               </a>
@@ -809,7 +873,7 @@ export default function CreateTaskModal({
                             <div className="flex gap-1 flex-shrink-0">
                               <button
                                 onClick={() => copyToClipboard(link.url, link.id)}
-                                className="p-1.5 text-gray-400 hover:text-purple-600 hover:bg-purple-50 rounded"
+                                className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors duration-d1"
                                 type="button"
                                 title={copiedLinkId === link.id ? "Copied!" : "Copy link"}
                               >
@@ -835,7 +899,7 @@ export default function CreateTaskModal({
                               </button>
                               <button
                                 onClick={() => removeLink(link.id)}
-                                className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded"
+                                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors duration-d1"
                                 type="button"
                                 title="Remove link"
                               >
@@ -860,7 +924,7 @@ export default function CreateTaskModal({
                         value={linkTitle}
                         onChange={(e) => setLinkTitle(e.target.value)}
                         placeholder="Link title (optional)"
-                        className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400 transition-shadow duration-d1"
                       />
                       <div className="flex gap-2">
                         <input
@@ -868,7 +932,7 @@ export default function CreateTaskModal({
                           value={linkUrl}
                           onChange={(e) => setLinkUrl(e.target.value)}
                           placeholder="https://example.com"
-                          className="flex-1 px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500"
+                          className="flex-1 px-3 py-2 text-sm border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400 transition-shadow duration-d1"
                           onKeyDown={(e) => {
                             if (e.key === "Enter") {
                               e.preventDefault()
@@ -879,7 +943,7 @@ export default function CreateTaskModal({
                         <button
                           onClick={addLink}
                           disabled={!linkUrl.trim()}
-                          className="px-3 py-2 text-sm bg-purple-100 text-purple-700 rounded-lg hover:bg-purple-200 disabled:opacity-50 disabled:cursor-not-allowed"
+                          className="px-3 py-2 text-sm bg-indigo-50 text-indigo-700 rounded-xl hover:bg-indigo-100 disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-d1"
                           type="button"
                         >
                           Add
@@ -888,17 +952,19 @@ export default function CreateTaskModal({
                     </div>
                   </div>
                 </Disclosure.Panel>
-              </div>
+                  </>
             )}
           </Disclosure>
+            </section>
 
-          {/* Mail Attachments Section (Display Only) */}
-          {mailAttachments.length > 0 && (
-            <Disclosure>
+            {/* Mail Attachments Section (Display Only) */}
+            {mailAttachments.length > 0 && (
+              <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+                <Disclosure>
               {({ open }) => (
-                <div className="border border-gray-200 rounded-lg">
-                  <Disclosure.Button className="flex justify-between items-center w-full px-4 py-3 text-left hover:bg-gray-50">
-                    <span className="text-sm font-medium text-gray-700 flex items-center gap-2">
+                <>
+                  <Disclosure.Button className="flex justify-between items-center w-full px-3 py-2 text-left hover:bg-slate-50 rounded-xl transition-colors duration-d1">
+                    <span className="text-sm font-medium text-slate-700 flex items-center gap-2">
                       <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path
                           strokeLinecap="round"
@@ -910,7 +976,7 @@ export default function CreateTaskModal({
                       Mail Attachments ({mailAttachments.length})
                     </span>
                     <svg
-                      className={`w-5 h-5 text-gray-500 transition-transform ${open ? "rotate-180" : ""}`}
+                      className={`w-5 h-5 text-slate-500 transition-transform duration-d1 ${open ? "rotate-180" : ""}`}
                       fill="none"
                       stroke="currentColor"
                       viewBox="0 0 24 24"
@@ -918,35 +984,90 @@ export default function CreateTaskModal({
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
                     </svg>
                   </Disclosure.Button>
-                  <Disclosure.Panel className="px-4 pb-4">
-                    <div className="text-sm text-gray-500">
+                  <Disclosure.Panel className="mt-2">
+                    <div className="text-sm text-slate-500">
                       Mail attachments from Gmail integration will appear here
                     </div>
                   </Disclosure.Panel>
-                </div>
+                  </>
               )}
-            </Disclosure>
-          )}
-        </div>
-
-        {/* Actions */}
-        <div className="flex justify-end gap-2 pt-2">
-          <button
-            onClick={handleClose}
-            disabled={isSubmitting}
-            className="px-4 py-2 rounded-lg border hover:bg-gray-100 disabled:opacity-50"
-          >
-            Cancel
-          </button>
-          <button
-            onClick={handleSubmit}
-            disabled={!title.trim() || isSubmitting}
-            className="px-4 py-2 rounded-lg bg-purple-600 text-white hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            {isSubmitting ? (isEditMode ? "Updating..." : "Creating...") : (isEditMode ? "Update Task" : "Create Task")}
-          </button>
+                </Disclosure>
+              </section>
+            )}
+          </div>
         </div>
       </div>
     </Modal>
+  )
+}
+
+/* ---------- Helper Components ---------- */
+
+function ProgressRing({ value = 0, size = 14, stroke = 2 }: { value?: number; size?: number; stroke?: number }) {
+  const r = (size - stroke) / 2
+  const c = 2 * Math.PI * r
+  const dash = `${(value / 100) * c} ${c}`
+  return (
+    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="text-slate-200">
+      <circle cx={size / 2} cy={size / 2} r={r} stroke="currentColor" strokeWidth={stroke} fill="none" />
+      <circle
+        cx={size / 2}
+        cy={size / 2}
+        r={r}
+        stroke="rgb(79,70,229)"
+        strokeWidth={stroke}
+        fill="none"
+        strokeDasharray={dash}
+        transform={`rotate(-90 ${size / 2} ${size / 2})`}
+      />
+    </svg>
+  )
+}
+
+function CardColorDot({ id, size = 32 }: { id: string | null; size?: number }) {
+  const colorStyle = COLOR_PALETTE.find((c) => c.id === id)?.style || COLOR_PALETTE[1].style // default to sky
+  return (
+    <span
+      className="rounded-full ring-2"
+      style={{ width: size, height: size, flexShrink: 0, ...colorStyle }}
+    />
+  )
+}
+
+function ColorSwatch({
+  color,
+  active,
+  onPick
+}: {
+  color: { id: string; label: string; style: React.CSSProperties }
+  active: boolean
+  onPick: () => void
+}) {
+  return (
+    <button
+      onClick={onPick}
+      className={`relative h-9 w-9 rounded-lg transition-all grid place-items-center ${
+        active ? "ring-2 ring-slate-300 shadow-[0_2px_8px_rgba(0,0,0,0.12)]" : "ring-2 ring-slate-200 hover:ring-slate-300"
+      }`}
+      style={color.style}
+      title={color.label}
+      aria-label={`Set color ${color.label}`}
+      type="button"
+    >
+      {active && (
+        <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={3}>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+        </svg>
+      )}
+    </button>
+  )
+}
+
+function CalendarMini() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <rect x="4" y="5" width="16" height="15" rx="2" stroke="currentColor" strokeWidth="1.6" />
+      <path d="M8 3v4M16 3v4M4 9h16" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+    </svg>
   )
 }

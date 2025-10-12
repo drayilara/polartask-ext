@@ -1,7 +1,6 @@
 import { useState, useMemo } from "react"
 import { doc, setDoc, serverTimestamp, deleteField } from "firebase/firestore"
 import { db } from "~/utils/firebase"
-import { useAuth } from "~/hooks/useAuth"
 import { useUser } from "~/hooks/useUser"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
 import { useImageUpload } from "~/hooks/useImageUpload"
@@ -9,7 +8,6 @@ import { useToast } from "~/hooks/useToast"
 import ConfirmDialog from "../ConfirmDialog"
 
 export default function AccountSection() {
-  const { hardLogOut } = useAuth()
   const { userDoc } = useUser()
   const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
   const { upload, uploading } = useImageUpload()
@@ -147,13 +145,12 @@ export default function AccountSection() {
   }
 
   return (
-    <div className="space-y-6">
-      <h3 className="text-lg font-semibold text-gray-900">Account</h3>
-
-      <div className="flex items-start gap-6">
+    <>
+      <h3 className="sr-only">Account</h3>
+      <div className="flex items-center gap-3">
         {/* Profile Photo */}
-        <div className="relative group">
-          <div className="w-20 h-20 rounded-full overflow-hidden bg-gray-200">
+        <div className="relative group flex-shrink-0">
+          <div className="w-11 h-11 rounded-full overflow-hidden bg-slate-100 ring-2 ring-slate-200">
             {displayPhoto ? (
               <img
                 src={displayPhoto}
@@ -161,7 +158,7 @@ export default function AccountSection() {
                 className="w-full h-full object-cover"
               />
             ) : (
-              <div className="w-full h-full flex items-center justify-center bg-purple-500 text-white text-2xl font-medium">
+              <div className="w-full h-full flex items-center justify-center bg-indigo-100 text-indigo-700 text-sm font-medium">
                 {(userDoc?.displayName || userDoc?.email || "U").charAt(0).toUpperCase()}
               </div>
             )}
@@ -170,7 +167,7 @@ export default function AccountSection() {
             {uploading ? (
               <div className="absolute inset-0 bg-black/60 flex items-center justify-center">
                 <svg
-                  className="animate-spin h-6 w-6 text-white"
+                  className="animate-spin h-5 w-5 text-white"
                   xmlns="http://www.w3.org/2000/svg"
                   fill="none"
                   viewBox="0 0 24 24"
@@ -191,8 +188,13 @@ export default function AccountSection() {
                 </svg>
               </div>
             ) : (
-              <label className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center cursor-pointer transition-opacity">
-                <span className="text-white text-xs font-medium">Change Photo</span>
+              <label className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center cursor-pointer transition-opacity"
+                style={{
+                  transitionDuration: "var(--motion-d2)",
+                  transitionTimingFunction: "var(--ease-standard)"
+                }}
+              >
+                <span className="text-white text-[10px] font-medium">Change</span>
                 <input
                   type="file"
                   accept="image/jpeg,image/jpg,image/png,image/webp"
@@ -207,11 +209,15 @@ export default function AccountSection() {
           {hasCustomPhoto && !uploading && (
             <button
               onClick={() => setConfirmRemovePhoto(true)}
-              className="absolute -top-1 -right-1 w-6 h-6 bg-red-500 hover:bg-red-600 text-white rounded-full flex items-center justify-center shadow-lg"
+              className="absolute -top-0.5 -right-0.5 w-5 h-5 bg-rose-500 hover:bg-rose-600 text-white rounded-full flex items-center justify-center shadow-lg transition-colors"
+              style={{
+                transitionDuration: "var(--motion-d1)",
+                transitionTimingFunction: "var(--ease-standard)"
+              }}
               title="Remove custom photo"
             >
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
               </svg>
             </button>
           )}
@@ -220,88 +226,64 @@ export default function AccountSection() {
         {/* Name and Email */}
         <div className="flex-1 min-w-0">
           {editingName ? (
-            <div className="space-y-2">
+            <div className="flex items-center gap-2">
               <input
                 type="text"
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
                 placeholder="Your name"
                 maxLength={50}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500"
+                className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400"
                 autoFocus
                 onKeyDown={(e) => {
                   if (e.key === "Enter") handleSaveName()
                   if (e.key === "Escape") handleCancelEditName()
                 }}
               />
-              <div className="flex gap-2">
-                <button
-                  onClick={handleSaveName}
-                  disabled={savingName || !newName.trim()}
-                  className="px-3 py-1 text-sm rounded-lg bg-green-600 text-white hover:bg-green-700 disabled:opacity-50"
-                >
-                  {savingName ? "Saving..." : "Save"}
-                </button>
-                <button
-                  onClick={handleCancelEditName}
-                  disabled={savingName}
-                  className="px-3 py-1 text-sm rounded-lg border hover:bg-gray-50"
-                >
-                  Cancel
-                </button>
-              </div>
+              <button
+                onClick={handleSaveName}
+                disabled={savingName || !newName.trim()}
+                className="rounded-xl bg-indigo-600 text-white px-3 py-1.5 text-sm shadow hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-400 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                style={{
+                  transitionDuration: "var(--motion-d1)",
+                  transitionTimingFunction: "var(--ease-standard)"
+                }}
+              >
+                {savingName ? "Saving..." : "Save"}
+              </button>
             </div>
           ) : (
-            <div className="flex items-center gap-2">
-              <h4 className="text-lg font-medium text-gray-900">
+            <div className="flex items-center gap-2 min-w-0">
+              <p className="text-sm font-medium text-slate-900 truncate">
                 {userDoc?.displayName || "No name set"}
-              </h4>
+              </p>
               <button
                 onClick={handleEditName}
-                className="p-1 text-gray-400 hover:text-purple-600"
+                className="p-1 rounded-md text-slate-500 hover:bg-slate-100 flex-shrink-0 transition-colors"
+                style={{
+                  transitionDuration: "var(--motion-d1)",
+                  transitionTimingFunction: "var(--ease-standard)"
+                }}
                 title="Edit name"
               >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.6}>
                   <path
                     strokeLinecap="round"
                     strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"
+                    d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25ZM14.06 6.19l3.75 3.75"
                   />
                 </svg>
               </button>
+              {currentUserRole && (
+                <span className="px-2 py-0.5 rounded-full text-[11px] bg-violet-50 text-violet-700 ring-1 ring-violet-200 flex-shrink-0">
+                  {currentUserRole.charAt(0).toUpperCase() + currentUserRole.slice(1)}
+                </span>
+              )}
             </div>
           )}
 
-          <p className="text-sm text-gray-600 mt-1">{userDoc?.email}</p>
-
-          {/* Role Badge */}
-          {currentUserRole && (
-            <div className="mt-2">
-              <span
-                className={`inline-block px-2 py-1 text-xs font-medium rounded ${
-                  currentUserRole === "owner"
-                    ? "bg-purple-100 text-purple-700"
-                    : currentUserRole === "admin"
-                    ? "bg-blue-100 text-blue-700"
-                    : "bg-gray-100 text-gray-700"
-                }`}
-              >
-                {currentUserRole.charAt(0).toUpperCase() + currentUserRole.slice(1)}
-              </span>
-            </div>
-          )}
+          <p className="text-xs text-slate-600 truncate">{userDoc?.email}</p>
         </div>
-      </div>
-
-      {/* Logout Button */}
-      <div className="pt-4 border-t">
-        <button
-          onClick={hardLogOut}
-          className="px-4 py-2 rounded-lg border-2 border-red-600 text-red-600 hover:bg-red-50 font-medium"
-        >
-          Log Out
-        </button>
       </div>
 
       {/* Remove Photo Confirmation Dialog */}
@@ -314,6 +296,6 @@ export default function AccountSection() {
         confirmText={removingPhoto ? "Removing..." : "Remove Photo"}
         danger={true}
       />
-    </div>
+    </>
   )
 }

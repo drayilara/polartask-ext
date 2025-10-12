@@ -1,6 +1,5 @@
 // @ts-nocheck
 import { useState, useMemo } from "react"
-import { Disclosure } from "@headlessui/react"
 import { doc, setDoc, serverTimestamp, deleteDoc, collection, query, where, getDocs } from "firebase/firestore"
 import { db } from "~/utils/firebase"
 import { useUser } from "~/hooks/useUser"
@@ -10,6 +9,43 @@ import { usePendingInvites } from "~/hooks/usePendingInvites"
 import { useToast } from "~/hooks/useToast"
 import { removeMemberFromWorkspace, updateMemberRole } from "~/utils/db"
 
+/* ---------- Custom Select Component ---------- */
+type SelectProps = {
+  value: string
+  onChange: (value: string) => void
+  children: React.ReactNode
+  disabled?: boolean
+  className?: string
+}
+
+function Select({ value, onChange, children, disabled = false, className = "" }: SelectProps) {
+  return (
+    <div className={`relative ${disabled ? "opacity-50 pointer-events-none" : ""} ${className}`}>
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        disabled={disabled}
+        className="appearance-none rounded-xl border border-slate-300 bg-white pr-8 pl-3 py-1.5 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-indigo-400 hover:bg-slate-50 transition-colors"
+        style={{
+          transitionDuration: "var(--motion-d1)",
+          transitionTimingFunction: "var(--ease-standard)"
+        }}
+      >
+        {children}
+      </select>
+      <svg
+        className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500"
+        fill="none"
+        stroke="currentColor"
+        viewBox="0 0 24 24"
+        strokeWidth={2}
+      >
+        <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+      </svg>
+    </div>
+  )
+}
+
 export default function WorkspaceSection() {
   const { userDoc } = useUser()
   const { workspace } = useWorkspace(userDoc?.activeWorkspaceId)
@@ -18,6 +54,7 @@ export default function WorkspaceSection() {
   const { showToast } = useToast()
 
   // Local state
+  const [isOpen, setIsOpen] = useState(true) // Control open state directly
   const [editingName, setEditingName] = useState(false)
   const [nameInput, setNameInput] = useState("")
   const [saving, setSaving] = useState(false)
@@ -225,41 +262,47 @@ export default function WorkspaceSection() {
   // Show loading state
   if (membersLoading) {
     return (
-      <Disclosure>
-        {({ open }) => (
-          <div className="border border-gray-200 rounded-lg">
-            <Disclosure.Button className="flex justify-between items-center w-full px-4 py-3 text-left hover:bg-gray-50">
-              <span className="text-sm font-medium text-gray-700">Workspace</span>
+      <div className="border-b border-slate-200">
+        <button
+          onClick={() => setIsOpen(!isOpen)}
+          className="flex justify-between items-center w-full px-4 py-3 text-left"
+        >
+          <span className="text-sm font-semibold text-slate-900">Workspace</span>
+          <svg
+            className={`w-4 h-4 text-slate-500 transition-transform ${isOpen ? "rotate-180" : ""}`}
+            style={{
+              transitionDuration: "var(--motion-d1)",
+              transitionTimingFunction: "var(--ease-standard)"
+            }}
+            fill="none"
+            stroke="currentColor"
+            viewBox="0 0 24 24"
+            strokeWidth={2}
+          >
+            <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+          </svg>
+        </button>
+        {isOpen && (
+          <div className="px-4 pb-4">
+            <div className="flex items-center justify-center py-4">
               <svg
-                className={`w-5 h-5 text-gray-500 transition-transform ${open ? "rotate-180" : ""}`}
+                className="animate-spin h-5 w-5 text-indigo-600"
+                xmlns="http://www.w3.org/2000/svg"
                 fill="none"
-                stroke="currentColor"
                 viewBox="0 0 24 24"
               >
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                <path
+                  className="opacity-75"
+                  fill="currentColor"
+                  d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+                />
               </svg>
-            </Disclosure.Button>
-            <Disclosure.Panel className="px-4 pb-4">
-              <div className="flex items-center justify-center py-4">
-                <svg
-                  className="animate-spin h-5 w-5 text-purple-600"
-                  xmlns="http://www.w3.org/2000/svg"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                >
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                  <path
-                    className="opacity-75"
-                    fill="currentColor"
-                    d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                  />
-                </svg>
-                <span className="ml-2 text-sm text-gray-600">Loading...</span>
-              </div>
-            </Disclosure.Panel>
+              <span className="ml-2 text-sm text-slate-600">Loading...</span>
+            </div>
           </div>
         )}
-      </Disclosure>
+      </div>
     )
   }
 
@@ -274,176 +317,186 @@ export default function WorkspaceSection() {
 
   return (
     <>
-      <Disclosure defaultOpen>
-        {({ open }) => (
-          <div className="border border-gray-200 rounded-lg">
-            <Disclosure.Button className="flex justify-between items-center w-full px-4 py-3 text-left hover:bg-gray-50">
-              <span className="text-sm font-medium text-gray-700">Workspace</span>
-              <svg
-                className={`w-5 h-5 text-gray-500 transition-transform ${open ? "rotate-180" : ""}`}
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-              >
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-              </svg>
-            </Disclosure.Button>
+      <div className="border-b border-slate-200">
+        <button
+          onClick={() => setIsOpen(!isOpen)}
+          className="flex justify-between items-center w-full px-4 py-3 text-left"
+        >
+          <span className="text-sm font-semibold text-slate-900">Workspace</span>
+          <svg
+            className={`w-4 h-4 text-slate-500 transition-transform ${isOpen ? "rotate-180" : ""}`}
+            style={{
+              transitionDuration: "var(--motion-d1)",
+              transitionTimingFunction: "var(--ease-standard)"
+            }}
+            fill="none"
+            stroke="currentColor"
+            viewBox="0 0 24 24"
+            strokeWidth={2}
+          >
+            <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+          </svg>
+        </button>
 
-            <Disclosure.Panel className="px-4 pb-4 space-y-6">
-              {/* Workspace Name */}
-              <div>
-                <label className="block text-xs font-medium text-gray-600 mb-2">Workspace Name</label>
-                {editingName ? (
-                  <div className="space-y-2">
-                    <input
-                      type="text"
-                      value={nameInput}
-                      onChange={(e) => setNameInput(e.target.value)}
-                      placeholder="Workspace name"
-                      maxLength={60}
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500"
-                      autoFocus
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") handleSaveName()
-                        if (e.key === "Escape") handleCancelEdit()
-                      }}
-                    />
-                    <div className="flex gap-2">
-                      <button
-                        onClick={handleSaveName}
-                        disabled={saving || !nameInput.trim()}
-                        className="px-3 py-1 text-sm rounded-lg bg-green-600 text-white hover:bg-green-700 disabled:opacity-50"
-                      >
-                        {saving ? "Saving..." : "Save"}
-                      </button>
-                      <button
-                        onClick={handleCancelEdit}
-                        disabled={saving}
-                        className="px-3 py-1 text-sm rounded-lg border hover:bg-gray-50"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                ) : (
+        {isOpen && (
+          <div className="p-4">
+              <div className="grid gap-3">
+                {/* Workspace Name */}
+                <div className="grid gap-1">
+                  <label className="text-sm text-slate-700">Workspace Name</label>
                   <div className="flex items-center gap-2">
-                    <span className="text-base font-medium">{workspace?.name || "Untitled Workspace"}</span>
-                    <button
-                      onClick={handleEditName}
-                      className="p-1 text-gray-400 hover:text-purple-600"
-                      title="Edit workspace name"
-                    >
-                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          strokeWidth={2}
-                          d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"
+                    {editingName ? (
+                      <>
+                        <input
+                          type="text"
+                          value={nameInput}
+                          onChange={(e) => setNameInput(e.target.value)}
+                          placeholder="Workspace name"
+                          maxLength={60}
+                          className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400"
+                          autoFocus
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") handleSaveName()
+                            if (e.key === "Escape") handleCancelEdit()
+                          }}
                         />
-                      </svg>
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Members List */}
-              <div>
-                <h4 className="text-xs font-medium text-gray-600 mb-3">Members ({members.length})</h4>
-                <div className="space-y-2">
-                  {members.map((member) => {
-                    const isSelf = member.userId === userDoc?.uid
-                    const isMemberOwner = member.role === "owner"
-                    const canModify = isAdmin && !isSelf && !isMemberOwner
-
-                    const isExpanded = removingMember?.userId === member.userId
-
-                    return (
-                      <div key={member.userId} className="border border-gray-200 rounded-lg">
-                        <div className="flex items-center gap-3 p-3 hover:bg-gray-50">
-                          {/* Avatar */}
-                          {member.photoURL ? (
-                            <img
-                              src={member.photoURL}
-                              alt={member.displayName || member.email || "User"}
-                              className="w-10 h-10 rounded-full object-cover"
+                        <button
+                          onClick={handleSaveName}
+                          disabled={saving || !nameInput.trim()}
+                          className="rounded-xl bg-indigo-600 text-white px-3 py-1.5 text-sm shadow hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-400 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                          style={{
+                            transitionDuration: "var(--motion-d1)",
+                            transitionTimingFunction: "var(--ease-standard)"
+                          }}
+                        >
+                          {saving ? "Saving..." : "Save"}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <span className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm text-slate-900">
+                          {workspace?.name || "Untitled Workspace"}
+                        </span>
+                        <button
+                          onClick={handleEditName}
+                          className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 transition-colors"
+                          style={{
+                            transitionDuration: "var(--motion-d1)",
+                            transitionTimingFunction: "var(--ease-standard)"
+                          }}
+                          title="Edit workspace name"
+                        >
+                          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.6}>
+                            <path
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25ZM14.06 6.19l3.75 3.75"
                             />
-                          ) : (
-                            <div className="w-10 h-10 rounded-full bg-purple-500 text-white flex items-center justify-center text-sm font-medium">
-                              {(member.displayName || member.email || "U").charAt(0).toUpperCase()}
-                            </div>
-                          )}
+                          </svg>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
 
-                          {/* Info */}
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center gap-2">
-                              <span className="font-medium text-gray-900 truncate">
+                {/* Members */}
+                <div className="grid gap-2">
+                  <h4 className="text-sm font-semibold text-slate-900">Members ({members.length})</h4>
+                  <div className="grid gap-2">
+                    {members.map((member) => {
+                      const isSelf = member.userId === userDoc?.uid
+                      const isMemberOwner = member.role === "owner"
+                      const canModify = isAdmin && !isSelf && !isMemberOwner
+
+                      const isExpanded = removingMember?.userId === member.userId
+
+                      return (
+                        <div key={member.userId} className="rounded-xl border border-slate-200 bg-white shadow-sm">
+                          <div className="flex items-center gap-2 p-2.5">
+                            {/* Avatar */}
+                            {member.photoURL ? (
+                              <img
+                                src={member.photoURL}
+                                alt={member.displayName || member.email || "User"}
+                                className="w-8 h-8 rounded-full object-cover ring-2 ring-slate-200"
+                              />
+                            ) : (
+                              <div className="w-8 h-8 rounded-full bg-slate-100 text-slate-700 flex items-center justify-center text-[11px] font-medium ring-2 ring-slate-200">
+                                {(member.displayName || member.email || "U").charAt(0).toUpperCase()}
+                              </div>
+                            )}
+
+                            {/* Info */}
+                            <div className="flex-1 min-w-0">
+                              <p className="text-sm text-slate-900 truncate">
                                 {member.displayName || member.email}
-                              </span>
-                              {isSelf && (
-                                <span className="text-xs px-2 py-0.5 bg-purple-100 text-purple-700 rounded">You</span>
+                                {isSelf && (
+                                  <span className="ml-1 text-[11px] px-1.5 py-0.5 rounded-full bg-slate-100 ring-1 ring-slate-200 text-slate-700">You</span>
+                                )}
+                              </p>
+                              <p className="text-xs text-slate-500 truncate">{member.email}</p>
+                            </div>
+
+                            {/* Role */}
+                            <div className="flex items-center gap-2">
+                              {member.role === "owner" && (
+                                <span className="px-2 py-0.5 rounded-full text-[11px] bg-violet-50 text-violet-700 ring-1 ring-violet-200">
+                                  Owner
+                                </span>
+                              )}
+                              {member.role === "admin" && canModify && (
+                                <Select
+                                  value={member.role}
+                                  onChange={(value) => handleRoleChange(member.userId, value as "member" | "admin")}
+                                >
+                                  <option value="admin">Admin</option>
+                                  <option value="member">Member</option>
+                                </Select>
+                              )}
+                              {member.role === "admin" && !canModify && (
+                                <span className="px-2 py-0.5 rounded-full text-[11px] bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200">
+                                  Admin
+                                </span>
+                              )}
+                              {member.role === "member" && canModify && (
+                                <Select
+                                  value={member.role}
+                                  onChange={(value) => handleRoleChange(member.userId, value as "member" | "admin")}
+                                >
+                                  <option value="member">Member</option>
+                                  <option value="admin">Admin</option>
+                                </Select>
+                              )}
+                              {member.role === "member" && !canModify && (
+                                <span className="px-2 py-0.5 rounded-full text-[11px] bg-slate-100 text-slate-700 ring-1 ring-slate-200">
+                                  Member
+                                </span>
+                              )}
+
+                              {/* Remove Button */}
+                              {canModify && !isExpanded && (
+                                <button
+                                  onClick={() => handleRemoveClick(member.userId)}
+                                  className="text-rose-600 hover:text-rose-700 text-sm transition-colors"
+                                  style={{
+                                    transitionDuration: "var(--motion-d1)",
+                                    transitionTimingFunction: "var(--ease-standard)"
+                                  }}
+                                >
+                                  Remove
+                                </button>
                               )}
                             </div>
-                            <p className="text-sm text-gray-600 truncate">{member.email}</p>
                           </div>
-
-                          {/* Role */}
-                          <div>
-                            {member.role === "owner" && (
-                              <span className="inline-block px-2 py-1 text-xs font-medium bg-purple-100 text-purple-700 rounded">
-                                Owner
-                              </span>
-                            )}
-                            {member.role === "admin" && canModify && (
-                              <select
-                                value={member.role}
-                                onChange={(e) => handleRoleChange(member.userId, e.target.value as "member" | "admin")}
-                                className="text-xs px-2 py-1 border border-blue-300 bg-blue-50 text-blue-700 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
-                              >
-                                <option value="admin">Admin</option>
-                                <option value="member">Member</option>
-                              </select>
-                            )}
-                            {member.role === "admin" && !canModify && (
-                              <span className="inline-block px-2 py-1 text-xs font-medium bg-blue-100 text-blue-700 rounded">
-                                Admin
-                              </span>
-                            )}
-                            {member.role === "member" && canModify && (
-                              <select
-                                value={member.role}
-                                onChange={(e) => handleRoleChange(member.userId, e.target.value as "member" | "admin")}
-                                className="text-xs px-2 py-1 border border-gray-300 bg-gray-50 text-gray-700 rounded focus:outline-none focus:ring-2 focus:ring-purple-500"
-                              >
-                                <option value="member">Member</option>
-                                <option value="admin">Admin</option>
-                              </select>
-                            )}
-                            {member.role === "member" && !canModify && (
-                              <span className="inline-block px-2 py-1 text-xs font-medium bg-gray-100 text-gray-700 rounded">
-                                Member
-                              </span>
-                            )}
-                          </div>
-
-                          {/* Remove Button */}
-                          {canModify && !isExpanded && (
-                            <button
-                              onClick={() => handleRemoveClick(member.userId)}
-                              className="text-red-600 hover:text-red-700 text-sm font-medium"
-                            >
-                              Remove
-                            </button>
-                          )}
-                        </div>
 
                         {/* Expanded Removal Section */}
                         {isExpanded && (
                           <div className="px-3 pb-3 pt-0">
-                            <div className="p-3 bg-yellow-50 border border-yellow-200 rounded-lg">
+                            <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl">
                               {/* Loading stats */}
                               {!removingMember.stats && (
-                                <div className="flex items-center gap-2 text-sm text-gray-700">
-                                  <svg className="animate-spin h-4 w-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                                <div className="flex items-center gap-2 text-sm text-slate-700">
+                                  <svg className="animate-spin h-4 w-4 text-indigo-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
                                     <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                                     <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
                                   </svg>
@@ -454,11 +507,11 @@ export default function WorkspaceSection() {
                               {/* Show stats and transfer UI */}
                               {removingMember.stats && (
                                 <>
-                                  <h4 className="font-medium text-gray-900 mb-2">Remove Member</h4>
+                                  <h4 className="text-sm font-semibold text-slate-900 mb-2">Remove Member</h4>
 
                                   {/* Task stats */}
                                   {(removingMember.stats.assignedCount > 0 || removingMember.stats.createdCount > 0) && (
-                                    <ul className="text-sm text-gray-700 space-y-1 mb-3">
+                                    <ul className="text-sm text-slate-700 space-y-1 mb-3">
                                       {removingMember.stats.assignedCount > 0 && (
                                         <li>• Will be unassigned from {removingMember.stats.assignedCount} task{removingMember.stats.assignedCount > 1 ? 's' : ''}</li>
                                       )}
@@ -470,24 +523,24 @@ export default function WorkspaceSection() {
 
                                   {/* No tasks message */}
                                   {removingMember.stats.assignedCount === 0 && removingMember.stats.createdCount === 0 && (
-                                    <p className="text-sm text-gray-600 mb-3">This member has no assigned or created tasks.</p>
+                                    <p className="text-sm text-slate-600 mb-3">This member has no assigned or created tasks.</p>
                                   )}
 
                                   {/* Transfer dropdown - only if has created tasks */}
                                   {removingMember.stats.createdCount > 0 && (
                                     <div className="mb-3">
-                                      <label className="block text-sm font-medium text-gray-700 mb-1">
+                                      <label className="block text-sm font-medium text-slate-700 mb-1.5">
                                         Transfer {removingMember.stats.createdCount} created task{removingMember.stats.createdCount > 1 ? 's' : ''} to:
                                       </label>
-                                      <select
+                                      <Select
                                         value={removingMember.transferTo || ""}
-                                        onChange={(e) =>
+                                        onChange={(value) =>
                                           setRemovingMember({
                                             ...removingMember,
-                                            transferTo: e.target.value
+                                            transferTo: value
                                           })
                                         }
-                                        className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500"
+                                        className="w-full"
                                       >
                                         <option value="">Select a member...</option>
                                         {members
@@ -499,7 +552,7 @@ export default function WorkspaceSection() {
                                                 : m.displayName || m.email}
                                             </option>
                                           ))}
-                                      </select>
+                                      </Select>
                                     </div>
                                   )}
 
@@ -507,14 +560,22 @@ export default function WorkspaceSection() {
                                   <div className="flex gap-2">
                                     <button
                                       onClick={() => setRemovingMember(null)}
-                                      className="px-3 py-1.5 text-sm border border-gray-300 rounded-lg hover:bg-gray-50"
+                                      className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-400 transition-colors"
+                                      style={{
+                                        transitionDuration: "var(--motion-d1)",
+                                        transitionTimingFunction: "var(--ease-standard)"
+                                      }}
                                     >
                                       Cancel
                                     </button>
                                     <button
                                       onClick={handleConfirmRemoval}
                                       disabled={removingMember.stats.createdCount > 0 && !removingMember.transferTo}
-                                      className="px-3 py-1.5 text-sm bg-red-600 text-white rounded-lg hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed"
+                                      className="rounded-xl border border-rose-200 text-rose-700 bg-rose-50 px-3 py-1.5 text-sm hover:bg-rose-100 focus:outline-none focus:ring-2 focus:ring-rose-300 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                                      style={{
+                                        transitionDuration: "var(--motion-d1)",
+                                        transitionTimingFunction: "var(--ease-standard)"
+                                      }}
                                     >
                                       Confirm Removal
                                     </button>
@@ -531,81 +592,77 @@ export default function WorkspaceSection() {
               </div>
 
               {/* Pending Invites */}
-              {invites.length > 0 ? (
-                <div>
-                  <h4 className="text-xs font-medium text-gray-600 mb-3">Pending Invites ({invites.length})</h4>
-                  <div className="space-y-2">
-                    {invites.map((invite) => (
-                      <div
-                        key={invite.id}
-                        className="flex items-center justify-between p-3 border border-gray-200 rounded-lg hover:bg-gray-50"
-                      >
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="font-medium text-gray-900">{invite.email}</span>
-                            <span
-                              className={`text-xs px-2 py-0.5 rounded ${
-                                invite.role === "admin" ? "bg-blue-100 text-blue-700" : "bg-gray-100 text-gray-700"
-                              }`}
-                            >
-                              {invite.role.charAt(0).toUpperCase() + invite.role.slice(1)}
-                            </span>
-                          </div>
-                          <p className="text-xs text-gray-500 mt-1">
-                            Invited {getRelativeTime(invite.createdAt)} • {getExpiresIn(invite.expiresAt)}
-                          </p>
-                        </div>
-
-                        {cancelingInvite === invite.id ? (
-                          <div className="flex items-center gap-2">
-                            <span className="text-sm text-gray-700">Sure?</span>
-                            <button
-                              onClick={() => handleCancelInvite(invite.id, invite.email)}
-                              className="text-sm text-red-600 hover:text-red-700 font-medium"
-                            >
-                              Yes
-                            </button>
-                            <button
-                              onClick={() => setCancelingInvite(null)}
-                              className="text-sm text-gray-600 hover:text-gray-700"
-                            >
-                              No
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            onClick={() => setCancelingInvite(invite.id)}
-                            className="text-red-600 hover:text-red-700 text-sm font-medium"
-                          >
-                            Cancel
-                          </button>
-                        )}
+              <div className="pt-2">
+                  <h5 className="text-sm font-semibold text-slate-900 mb-1">Pending Invites ({invites.length})</h5>
+                  {invites.length === 0 ? (
+                    <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center">
+                      <div className="mx-auto grid place-items-center w-12 h-12 rounded-xl bg-indigo-50 text-indigo-600 ring-1 ring-indigo-200">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                          <rect x="3" y="5" width="18" height="14" rx="2" stroke="currentColor" strokeWidth="1.8"/>
+                          <path d="M4 7l8 6 8-6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/>
+                        </svg>
                       </div>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <div className="text-center py-4 text-gray-500 text-sm">
-                  <svg
-                    className="w-10 h-10 mx-auto mb-2 text-gray-400"
-                    fill="none"
-                    stroke="currentColor"
-                    viewBox="0 0 24 24"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth={2}
-                      d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"
-                    />
-                  </svg>
-                  <p>No pending invites</p>
-                </div>
-              )}
-            </Disclosure.Panel>
+                      <div className="mt-3 text-sm font-medium text-slate-900">No pending invites</div>
+                      <div className="text-xs text-slate-500">Invites you send will appear here.</div>
+                    </div>
+                  ) : (
+                    <ul className="space-y-2">
+                      {invites.map((invite) => (
+                        <li key={invite.id} className="rounded-xl border border-slate-200 bg-white p-2 flex items-center justify-between">
+                          <div className="min-w-0">
+                            <p className="text-sm text-slate-900 truncate">
+                              {invite.email}{" "}
+                              <span className="ml-1 text-xs text-slate-500">{invite.role.charAt(0).toUpperCase() + invite.role.slice(1)}</span>
+                            </p>
+                            <p className="text-xs text-slate-500">
+                              Invited {getRelativeTime(invite.createdAt)} • {getExpiresIn(invite.expiresAt)}
+                            </p>
+                          </div>
+                          {cancelingInvite === invite.id ? (
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm text-slate-700">Sure?</span>
+                              <button
+                                onClick={() => handleCancelInvite(invite.id, invite.email)}
+                                className="text-sm text-rose-600 hover:text-rose-700 transition-colors"
+                                style={{
+                                  transitionDuration: "var(--motion-d1)",
+                                  transitionTimingFunction: "var(--ease-standard)"
+                                }}
+                              >
+                                Yes
+                              </button>
+                              <button
+                                onClick={() => setCancelingInvite(null)}
+                                className="text-sm text-slate-600 hover:text-slate-700 transition-colors"
+                                style={{
+                                  transitionDuration: "var(--motion-d1)",
+                                  transitionTimingFunction: "var(--ease-standard)"
+                                }}
+                              >
+                                No
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              onClick={() => setCancelingInvite(invite.id)}
+                              className="text-rose-600 hover:text-rose-700 text-sm transition-colors"
+                              style={{
+                                transitionDuration: "var(--motion-d1)",
+                                transitionTimingFunction: "var(--ease-standard)"
+                              }}
+                            >
+                              Cancel
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+              </div>
+            </div>
           </div>
         )}
-      </Disclosure>
+      </div>
     </>
   )
 }

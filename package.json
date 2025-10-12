@@ -10,9 +10,6 @@
     "package": "plasmo package"
   },
   "dependencies": {
-    "@dnd-kit/core": "^6.3.1",
-    "@dnd-kit/sortable": "^10.0.0",
-    "@dnd-kit/utilities": "^3.2.2",
     "@headlessui/react": "^2.2.9",
     "@heroicons/react": "^2.2.0",
     "firebase": "^12.3.0",
@@ -49,7 +46,8 @@
       "https://*.gstatic.com/*",
       "https://mail.google.com/*",
       "https://accounts.google.com/*",
-      "https://api.resend.com/*"
+      "https://api.resend.com/*",
+      "https://hooks.slack.com/*"
     ],
     "background": {
       "service_worker": "background.js"

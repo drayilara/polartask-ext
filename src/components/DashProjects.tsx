@@ -1,17 +1,5 @@
-import { useEffect, useState } from "react"
-import { Menu } from "@headlessui/react"
-import {
-  DndContext,
-  DragOverlay,
-  PointerSensor,
-  KeyboardSensor,
-  TouchSensor,
-  useSensor,
-  useSensors,
-  type DragEndEvent,
-  type DragStartEvent
-} from "@dnd-kit/core"
-import { arrayMove } from "@dnd-kit/sortable"
+import { useEffect, useState, useMemo, useRef } from "react"
+import type { UseTaskFiltersReturn } from "~/hooks/useTaskFilters"
 import { useUser } from "~/hooks/useUser"
 import { useProjects } from "~/hooks/useProjects"
 import { useTasks } from "~/hooks/useTasks"
@@ -26,11 +14,68 @@ import Modal from "./Modal"
 import KanbanColumn from "./KanbanColumn"
 import CreateTaskModal from "./CreateTaskModal"
 import TaskCard from "./TaskCard"
+import ConfirmDialog from "./ConfirmDialog"
+import CompletionBurst from "./CompletionBurst"
+import CompletionToast from "./CompletionToast"
 import type { TaskStatus, TaskDoc } from "~/utils/db"
+
+type DragState = {
+  card: TaskDoc
+  from: TaskStatus
+  originIndex: number
+  x: number
+  y: number
+  dx: number
+  dy: number
+  h: number
+  w: number
+  over: TaskStatus
+  overIndex: number
+}
+
+type DragIntent = {
+  card: TaskDoc
+  from: TaskStatus
+  originIndex: number
+  startX: number
+  startY: number
+  element: HTMLDivElement
+}
+
+type ToastState = {
+  id: string
+  title: string
+  from: TaskStatus
+  to: TaskStatus
+}
+
+type BurstState = {
+  id: string
+  x: number
+  y: number
+}
 
 type ModalType = "create" | "edit" | "delete" | null
 
-export default function DashProjects() {
+type DashProjectsProps = {
+  filterControls: UseTaskFiltersReturn
+  onTaskCountsChange: (counts: { total: number; filtered: number }) => void
+  onAvailableTagsChange: (tags: string[]) => void
+  activeProjectId: string | null
+  onActiveProjectIdChange: (id: string | null) => void
+  projectModalState: { type: "create" | "edit" | "delete" | null; project?: { id: string; name: string } }
+  onProjectModalStateChange: (state: { type: "create" | "edit" | "delete" | null; project?: { id: string; name: string } }) => void
+}
+
+export default function DashProjects({
+  filterControls,
+  onTaskCountsChange,
+  onAvailableTagsChange,
+  activeProjectId,
+  onActiveProjectIdChange,
+  projectModalState,
+  onProjectModalStateChange
+}: DashProjectsProps) {
   const { userDoc } = useUser()
   const {
     projects,
@@ -41,12 +86,7 @@ export default function DashProjects() {
     deleteProject
   } = useProjects(userDoc?.activeWorkspaceId)
 
-  const [activeProjectId, setActiveProjectId] = useState<string | null>(null)
-  const [modalType, setModalType] = useState<ModalType>(null)
-  const [selectedProject, setSelectedProject] = useState<{
-    id: string
-    name: string
-  } | null>(null)
+  // Project modal local state (name input)
   const [projectName, setProjectName] = useState("")
 
   // Task modal state
@@ -64,40 +104,275 @@ export default function DashProjects() {
     activeProjectId
   )
 
-  // Drag and drop state
-  const [activeId, setActiveId] = useState<string | null>(null)
-  const [activeDragTask, setActiveDragTask] = useState<TaskDoc | null>(null)
+  // Apply filters to tasks
+  const { filteredTasksByStatus, allTasks, filteredTasks } = useMemo(() => {
+    const allTasks = [...tasksByStatus.not_started, ...tasksByStatus.in_progress, ...tasksByStatus.done]
+    const filtered = filterControls.applyFilters(allTasks, userDoc?.uid)
 
-  // Configure sensors for drag and drop
-  const sensors = useSensors(
-    useSensor(PointerSensor, {
-      activationConstraint: {
-        distance: 8 // Require 8px movement before activating drag
-      }
-    }),
-    useSensor(TouchSensor, {
-      activationConstraint: {
-        delay: 200,
-        tolerance: 8
-      }
-    }),
-    useSensor(KeyboardSensor)
-  )
+    // Group back into status buckets
+    return {
+      filteredTasksByStatus: {
+        not_started: filtered.filter((t) => t.status === "not_started"),
+        in_progress: filtered.filter((t) => t.status === "in_progress"),
+        done: filtered.filter((t) => t.status === "done")
+      },
+      allTasks,
+      filteredTasks: filtered
+    }
+  }, [tasksByStatus, filterControls, userDoc?.uid])
 
+  // Update counts and tags in separate effect to avoid infinite loop
+  useEffect(() => {
+    onTaskCountsChange({ total: allTasks.length, filtered: filteredTasks.length })
+
+    // Collect all unique tags
+    const tags = new Set<string>()
+    allTasks.forEach((task) => {
+      task.tags.forEach((tag) => tags.add(tag))
+    })
+    onAvailableTagsChange(Array.from(tags).sort())
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allTasks.length, filteredTasks.length])
+
+  // Custom drag and drop state
+  const [drag, setDrag] = useState<DragState | null>(null)
+  const [toast, setToast] = useState<ToastState | null>(null)
+  const [bursts, setBursts] = useState<BurstState[]>([])
+
+  // Refs for drag and drop
+  const colRefs = useRef<Record<TaskStatus, HTMLDivElement | null>>({} as any)
+  const cardRefs = useRef<Record<TaskStatus, Record<string, HTMLDivElement>>>({
+    not_started: {},
+    in_progress: {},
+    done: {}
+  })
+
+  // Drag intent tracking (for long press detection)
+  const dragIntentTimerRef = useRef<number | null>(null)
+  const dragIntentRef = useRef<DragIntent | null>(null)
+
+
+  // Helper: Add completion burst
+  const addBurst = (x: number, y: number) => {
+    const id = Math.random().toString(36).slice(2)
+    setBursts((b) => [...b, { id, x, y }])
+    setTimeout(() => setBursts((b) => b.filter((it) => it.id !== id)), 800)
+  }
+
+  // Helper: Compute insert index using midpoint rule
+  const indexAt = (status: TaskStatus, y: number): number => {
+    const entries = Object.entries(cardRefs.current[status] || {})
+    if (!entries.length) return 0
+
+    // Sort by DOM position (top)
+    const withTop = entries.map(([id, el]) => ({
+      id,
+      top: el.getBoundingClientRect().top,
+      el
+    }))
+    withTop.sort((a, b) => a.top - b.top)
+
+    // Find first card whose midpoint is below pointer
+    for (let i = 0; i < withTop.length; i++) {
+      const r = withTop[i].el.getBoundingClientRect()
+      const mid = r.top + r.height / 2
+      if (y < mid) return i
+    }
+    return withTop.length
+  }
+
+  // Helper: Set card ref
+  const setCardRef = (status: TaskStatus, id: string, el: HTMLDivElement | null) => {
+    cardRefs.current[status] ||= {}
+    if (!el) delete cardRefs.current[status][id]
+    else cardRefs.current[status][id] = el
+  }
+
+  // Helper: Clear drag intent and cleanup
+  const clearDragIntent = () => {
+    if (dragIntentTimerRef.current) {
+      clearTimeout(dragIntentTimerRef.current)
+      dragIntentTimerRef.current = null
+    }
+    dragIntentRef.current = null
+
+    window.removeEventListener("pointermove", onMoveBeforeDrag)
+    window.removeEventListener("pointerup", onUpBeforeDrag)
+  }
+
+  // Helper: Actually initiate drag (called after long press or movement threshold)
+  const initiateDrag = () => {
+    const intent = dragIntentRef.current
+    if (!intent) return
+
+    const rect = intent.element.getBoundingClientRect()
+    const dx = intent.startX - rect.left
+    const dy = intent.startY - rect.top
+    const h = rect.height
+    const w = rect.width
+
+    setDrag({
+      card: intent.card,
+      from: intent.from,
+      originIndex: intent.originIndex,
+      x: intent.startX,
+      y: intent.startY,
+      dx,
+      dy,
+      h,
+      w,
+      over: intent.from,
+      overIndex: intent.originIndex
+    })
+
+    // Clean up intent
+    clearDragIntent()
+  }
+
+  // Handler: Detect movement before drag starts
+  const onMoveBeforeDrag = (e: PointerEvent) => {
+    if (!dragIntentRef.current || drag) return
+
+    const dx = e.clientX - dragIntentRef.current.startX
+    const dy = e.clientY - dragIntentRef.current.startY
+    const distance = Math.sqrt(dx * dx + dy * dy)
+
+    // If moved more than 5px, start drag immediately
+    if (distance > 5) {
+      if (dragIntentTimerRef.current) {
+        clearTimeout(dragIntentTimerRef.current)
+        dragIntentTimerRef.current = null
+      }
+      initiateDrag()
+    }
+  }
+
+  // Handler: Detect early release (before long press completes)
+  const onUpBeforeDrag = () => {
+    if (!dragIntentRef.current || drag) return
+
+    // Quick release - cancel drag intent, let onClick fire
+    clearDragIntent()
+  }
+
+  // Drag lifecycle: Start (sets up intent, doesn't drag yet)
+  const startDrag = (
+    e: React.PointerEvent,
+    card: TaskDoc,
+    from: TaskStatus,
+    originIndex: number
+  ) => {
+    // Ignore if clicking on interactive elements
+    const target = e.target as HTMLElement
+    if (target.closest("button,input,textarea,a,label")) return
+
+    // Prevent text selection during potential drag
+    e.preventDefault()
+
+    // Store drag intent
+    dragIntentRef.current = {
+      card,
+      from,
+      originIndex,
+      startX: e.clientX,
+      startY: e.clientY,
+      element: e.currentTarget as HTMLDivElement
+    }
+
+    // Start timer for long press detection (150ms)
+    dragIntentTimerRef.current = window.setTimeout(() => {
+      initiateDrag()
+    }, 150)
+
+    // Add window listeners to detect movement or early release
+    window.addEventListener("pointermove", onMoveBeforeDrag, { passive: false })
+    window.addEventListener("pointerup", onUpBeforeDrag, { passive: true })
+  }
+
+  // Window listeners for drag
+  useEffect(() => {
+    if (!drag) return
+
+    const onMoveWin = (e: PointerEvent) => {
+      const x = e.clientX
+      const y = e.clientY
+
+      // Which column are we over?
+      let over = drag.over
+      for (const key of Object.keys(colRefs.current)) {
+        const rect = colRefs.current[key as TaskStatus]?.getBoundingClientRect()
+        if (!rect) continue
+        if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+          over = key as TaskStatus
+          break
+        }
+      }
+
+      let overIndex = drag.overIndex
+      if (over) overIndex = indexAt(over, y)
+
+      setDrag((d) => (d ? { ...d, x, y, over, overIndex } : d))
+    }
+
+    const onUpWin = () => {
+      if (!drag) return
+
+      const to = drag.over || drag.from
+      const dropPoint = { x: drag.x, y: drag.y }
+      const toIndex = drag.overIndex ?? 0
+      const sameColumn = to === drag.from
+      const fromIndex = drag.originIndex
+
+      setDrag(null)
+      document.body.style.cursor = ""
+
+      if (sameColumn) {
+        // Reorder within column
+        reorderWithin(drag.card.id, to, fromIndex, toIndex)
+      } else {
+        // Move across columns
+        moveCardAcross(drag.card.id, drag.from, to, dropPoint, toIndex)
+      }
+    }
+
+    window.addEventListener("pointermove", onMoveWin, { passive: true })
+    window.addEventListener("pointerup", onUpWin, { passive: true })
+    document.body.style.cursor = "grabbing"
+
+    return () => {
+      window.removeEventListener("pointermove", onMoveWin)
+      window.removeEventListener("pointerup", onUpWin)
+      document.body.style.cursor = ""
+    }
+  }, [drag])
+
+  // Toast auto-dismiss
+  useEffect(() => {
+    if (!toast) return
+    const t = setTimeout(() => setToast(null), 3200)
+    return () => clearTimeout(t)
+  }, [toast])
+
+  // Cleanup drag intent on unmount
+  useEffect(() => {
+    return () => {
+      clearDragIntent()
+    }
+  }, [])
 
   // Sync activeProjectId with userDoc on mount and when it changes
   useEffect(() => {
     if (userDoc?.activeProjectId) {
-      setActiveProjectId(userDoc.activeProjectId)
-    } else if (projects.length > 0) {
+      onActiveProjectIdChange(userDoc.activeProjectId)
+    } else if (projects.length > 0 && !activeProjectId) {
       // Fallback to first project if no active project
-      setActiveProjectId(projects[0].id)
+      onActiveProjectIdChange(projects[0].id)
     }
-  }, [userDoc?.activeProjectId, projects])
+  }, [userDoc?.activeProjectId, projects, activeProjectId, onActiveProjectIdChange])
 
   const handleProjectSwitch = async (projectId: string) => {
     if (!userDoc?.uid) return
-    setActiveProjectId(projectId)
+    onActiveProjectIdChange(projectId)
     try {
       await setActiveProject(userDoc.uid, projectId)
     } catch (error) {
@@ -107,23 +382,20 @@ export default function DashProjects() {
 
   const openCreateModal = () => {
     setProjectName("")
-    setModalType("create")
+    onProjectModalStateChange({ type: "create" })
   }
 
   const openEditModal = (project: { id: string; name: string }) => {
-    setSelectedProject(project)
     setProjectName(project.name)
-    setModalType("edit")
+    onProjectModalStateChange({ type: "edit", project })
   }
 
   const openDeleteModal = (project: { id: string; name: string }) => {
-    setSelectedProject(project)
-    setModalType("delete")
+    onProjectModalStateChange({ type: "delete", project })
   }
 
   const closeModal = () => {
-    setModalType(null)
-    setSelectedProject(null)
+    onProjectModalStateChange({ type: null })
     setProjectName("")
   }
 
@@ -138,7 +410,7 @@ export default function DashProjects() {
         userDoc.uid,
         projectName.trim()
       )
-      setActiveProjectId(newProjectId)
+      onActiveProjectIdChange(newProjectId)
       closeModal()
     } catch (error) {
       console.error("Failed to create project:", error)
@@ -149,14 +421,14 @@ export default function DashProjects() {
   const handleUpdateProject = async () => {
     if (
       !projectName?.trim() ||
-      !selectedProject ||
+      !projectModalState.project ||
       !userDoc?.activeWorkspaceId
     ) {
       return
     }
 
     try {
-      await updateProject(userDoc.activeWorkspaceId, selectedProject.id, {
+      await updateProject(userDoc.activeWorkspaceId, projectModalState.project.id, {
         name: projectName.trim()
       })
       closeModal()
@@ -167,19 +439,19 @@ export default function DashProjects() {
   }
 
   const handleDeleteProject = async () => {
-    if (!selectedProject || !userDoc?.activeWorkspaceId) {
+    if (!projectModalState.project || !userDoc?.activeWorkspaceId) {
       return
     }
 
     try {
-      await deleteProject(userDoc.activeWorkspaceId, selectedProject.id)
+      await deleteProject(userDoc.activeWorkspaceId, projectModalState.project.id)
 
       // If deleting the active project, switch to another one
-      if (activeProjectId === selectedProject.id && projects.length > 1) {
-        const nextProject = projects.find((p) => p.id !== selectedProject.id)
+      if (activeProjectId === projectModalState.project.id && projects.length > 1) {
+        const nextProject = projects.find((p) => p.id !== projectModalState.project.id)
         if (nextProject && userDoc?.uid) {
           await setActiveProject(userDoc.uid, nextProject.id)
-          setActiveProjectId(nextProject.id)
+          onActiveProjectIdChange(nextProject.id)
         }
       }
 
@@ -414,126 +686,64 @@ export default function DashProjects() {
     }
   }
 
-  // Drag and drop handlers
-  const handleDragStart = (event: DragStartEvent) => {
-    const { active } = event
-    setActiveId(active.id as string)
-
-    // Find the task being dragged
-    const allTasks = [...tasksByStatus.not_started, ...tasksByStatus.in_progress, ...tasksByStatus.done]
-    const draggedTask = allTasks.find((task) => task.id === active.id)
-    setActiveDragTask(draggedTask || null)
+  const handleToggleComplete = async (task: TaskDoc) => {
+    const newStatus: TaskStatus = task.status === "done" ? "in_progress" : "done"
+    try {
+      await handleUpdateTask(task.id, { status: newStatus })
+    } catch (error) {
+      console.error("Failed to toggle task completion:", error)
+      alert("Failed to update task. Please try again.")
+    }
   }
 
-  const handleDragEnd = async (event: DragEndEvent) => {
-    const { active, over } = event
+  // Move card across columns
+  const moveCardAcross = async (
+    cardId: string,
+    from: TaskStatus,
+    to: TaskStatus,
+    dropPoint: { x: number; y: number },
+    toIndex: number
+  ) => {
+    if (!userDoc?.activeWorkspaceId || !activeProjectId) return
 
-    if (!over) {
-      setActiveId(null)
-      setActiveDragTask(null)
-      return
-    }
-
-    const activeId = active.id as string
-    const overId = over.id as string
-
-    // Find which column we're in (over can be a task or a column)
-    let targetStatus: TaskStatus | null = null
-    let targetTasks: TaskDoc[] = []
-
-    // Check if we're dropping directly on a column
-    if (overId === "not_started" || overId === "in_progress" || overId === "done") {
-      targetStatus = overId as TaskStatus
-      targetTasks = tasksByStatus[targetStatus]
-    } else {
-      // We're dropping on a task, find which column it's in
-      if (tasksByStatus.not_started.some((t) => t.id === overId)) {
-        targetStatus = "not_started"
-        targetTasks = tasksByStatus.not_started
-      } else if (tasksByStatus.in_progress.some((t) => t.id === overId)) {
-        targetStatus = "in_progress"
-        targetTasks = tasksByStatus.in_progress
-      } else if (tasksByStatus.done.some((t) => t.id === overId)) {
-        targetStatus = "done"
-        targetTasks = tasksByStatus.done
-      }
-    }
-
-    if (!targetStatus) return
-
-    // Find source status
-    let sourceStatus: TaskStatus | null = null
-    if (tasksByStatus.not_started.some((t) => t.id === activeId)) {
-      sourceStatus = "not_started"
-    } else if (tasksByStatus.in_progress.some((t) => t.id === activeId)) {
-      sourceStatus = "in_progress"
-    } else if (tasksByStatus.done.some((t) => t.id === activeId)) {
-      sourceStatus = "done"
-    }
-
-    if (!sourceStatus) return
-
-    // Calculate new order
-    let newOrder = 0
-
-    if (targetTasks.length === 0) {
-      // Empty column, use order 0
-      newOrder = 0
-    } else if (overId === targetStatus) {
-      // Dropped on column, place at end
-      newOrder = Math.max(...targetTasks.map((t) => t.order || 0)) + 1000
-    } else {
-      // Dropped on a specific task
-      const overIndex = targetTasks.findIndex((t) => t.id === overId)
-      const activeIndex = targetTasks.findIndex((t) => t.id === activeId)
-
-      if (sourceStatus === targetStatus && activeIndex !== -1 && overIndex !== -1) {
-        // Reordering within same column
-        if (activeIndex === overIndex) return // No change
-
-        // Use arrayMove to simulate the reorder and get correct neighboring tasks
-        const reorderedTasks = arrayMove(targetTasks, activeIndex, overIndex)
-        const newIndex = overIndex
-
-        // Calculate order based on position in the reordered array
-        if (newIndex === 0) {
-          // Moving to top - place before the next task
-          newOrder = (reorderedTasks[1]?.order || 1000) - 1000
-        } else if (newIndex === reorderedTasks.length - 1) {
-          // Moving to bottom - place after the previous task
-          newOrder = (reorderedTasks[newIndex - 1]?.order || 0) + 1000
-        } else {
-          // Moving between tasks - average of adjacent orders
-          const prevOrder = reorderedTasks[newIndex - 1]?.order || 0
-          const nextOrder = reorderedTasks[newIndex + 1]?.order || prevOrder + 2000
-          newOrder = Math.floor((prevOrder + nextOrder) / 2)
-        }
-      } else {
-        // Moving between columns - insert at drop position
-        if (overIndex === 0) {
-          newOrder = (targetTasks[0]?.order || 1000) - 1000
-        } else if (overIndex >= targetTasks.length - 1) {
-          newOrder = (targetTasks[targetTasks.length - 1]?.order || 0) + 1000
-        } else {
-          const prevOrder = targetTasks[overIndex - 1]?.order || 0
-          const nextOrder = targetTasks[overIndex]?.order || prevOrder + 2000
-          newOrder = Math.floor((prevOrder + nextOrder) / 2)
-        }
-      }
-    }
-
-    // Move the task
     try {
-      // Find the task being moved
+      // Find task and calculate order
       const allTasks = [...tasksByStatus.not_started, ...tasksByStatus.in_progress, ...tasksByStatus.done]
-      const movedTask = allTasks.find((t) => t.id === activeId)
+      const movedTask = allTasks.find((t) => t.id === cardId)
+      if (!movedTask) return
 
-      const isCompletingTask = targetStatus === "done" && sourceStatus !== "done"
+      const targetTasks = tasksByStatus[to]
+      let newOrder = 0
 
-      await moveTask(activeId, targetStatus, newOrder)
+      if (targetTasks.length === 0) {
+        newOrder = 0
+      } else if (toIndex === 0) {
+        newOrder = (targetTasks[0]?.order || 1000) - 1000
+      } else if (toIndex >= targetTasks.length) {
+        newOrder = (targetTasks[targetTasks.length - 1]?.order || 0) + 1000
+      } else {
+        const prevOrder = targetTasks[toIndex - 1]?.order || 0
+        const nextOrder = targetTasks[toIndex]?.order || prevOrder + 2000
+        newOrder = Math.floor((prevOrder + nextOrder) / 2)
+      }
 
-      // Send completion notifications if task moved to done
-      if (isCompletingTask && movedTask && userDoc?.uid && userDoc?.activeWorkspaceId) {
+      const isCompletingTask = to === "done" && from !== "done"
+
+      await moveTask(cardId, to, newOrder)
+
+      // Trigger completion UI
+      if (isCompletingTask) {
+        addBurst(dropPoint.x, dropPoint.y)
+        setToast({
+          id: cardId,
+          title: movedTask.title,
+          from,
+          to
+        })
+      }
+
+      // Send notifications
+      if (isCompletingTask && userDoc?.uid && userDoc?.activeWorkspaceId) {
         const userName = userDoc.displayName || userDoc.email || "Someone"
 
         sendTaskCompletionNotifications({
@@ -551,17 +761,78 @@ export default function DashProjects() {
       }
     } catch (error) {
       console.error("Failed to move task:", error)
-    } finally {
-      // Clear drag state only after database update completes
-      setActiveId(null)
-      setActiveDragTask(null)
     }
+  }
+
+  // Reorder within column
+  const reorderWithin = async (
+    cardId: string,
+    status: TaskStatus,
+    fromIndex: number,
+    toIndex: number
+  ) => {
+    if (fromIndex === toIndex) return
+    if (!userDoc?.activeWorkspaceId || !activeProjectId) return
+
+    try {
+      const columnTasks = tasksByStatus[status]
+
+      // Create post-removal array (exclude the dragged card)
+      const withoutCard = columnTasks.filter((t) => t.id !== cardId)
+
+      // Insert at toIndex directly (no adjustment needed)
+      // toIndex is already correct from the midpoint algorithm
+      const insertAt = Math.max(0, Math.min(toIndex, withoutCard.length))
+
+      let newOrder = 0
+
+      if (withoutCard.length === 0) {
+        // Empty column
+        newOrder = 0
+      } else if (insertAt === 0) {
+        // Insert at top
+        newOrder = (withoutCard[0]?.order || 1000) - 1000
+      } else if (insertAt >= withoutCard.length) {
+        // Insert at bottom
+        newOrder = (withoutCard[withoutCard.length - 1]?.order || 0) + 1000
+      } else {
+        // Insert between two cards
+        const prevOrder = withoutCard[insertAt - 1]?.order || 0
+        const nextOrder = withoutCard[insertAt]?.order || prevOrder + 2000
+        newOrder = Math.floor((prevOrder + nextOrder) / 2)
+      }
+
+      await moveTask(cardId, status, newOrder)
+    } catch (error) {
+      console.error("Failed to reorder task:", error)
+    }
+  }
+
+  // Undo completion
+  const undoCompletion = () => {
+    if (!toast) return
+
+    const { id, from } = toast
+    const allTasks = [...tasksByStatus.not_started, ...tasksByStatus.in_progress, ...tasksByStatus.done]
+    const task = allTasks.find((t) => t.id === id)
+
+    if (task && userDoc?.activeWorkspaceId && activeProjectId) {
+      // Move back to original column at top
+      const fromTasks = tasksByStatus[from]
+      const newOrder = fromTasks.length > 0 ? (fromTasks[0]?.order || 1000) - 1000 : 0
+
+      moveTask(id, from, newOrder).catch((error) => {
+        console.error("Failed to undo:", error)
+      })
+    }
+
+    setToast(null)
   }
 
   if (loading) {
     return (
       <main className="flex-1 overflow-hidden flex items-center justify-center">
-        <div className="text-gray-500">Loading projects...</div>
+        <div className="text-slate-500">Loading projects...</div>
       </main>
     )
   }
@@ -569,150 +840,113 @@ export default function DashProjects() {
   return (
     <main className="flex-1 overflow-hidden">
       {/* Create/Edit Project Modal */}
-      <Modal
-        open={modalType === "create" || modalType === "edit"}
-        onClose={closeModal}
-        ariaLabel={modalType === "create" ? "Create Project" : "Edit Project"}
-      >
-        <div className="space-y-4">
-          <h2 className="text-xl font-semibold">
-            {modalType === "create" ? "Create New Project" : "Edit Project"}
-          </h2>
-          <input
-            type="text"
-            value={projectName}
-            onChange={(e) => setProjectName(e.target.value)}
-            placeholder="Project name"
-            className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500"
-            autoFocus
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                modalType === "create"
-                  ? handleCreateProject()
-                  : handleUpdateProject()
-              }
-            }}
-          />
-          <div className="flex justify-end gap-2">
-            <button
-              onClick={closeModal}
-              className="px-4 py-2 rounded-lg border hover:bg-gray-100"
-            >
-              Cancel
-            </button>
-            <button
-              onClick={
-                modalType === "create"
-                  ? handleCreateProject
-                  : handleUpdateProject
-              }
-              className="px-4 py-2 rounded-lg bg-purple-600 text-white hover:bg-purple-700"
-            >
-              {modalType === "create" ? "Create" : "Save"}
-            </button>
-          </div>
-        </div>
-      </Modal>
-
-      {/* Delete Confirmation Modal */}
-      <Modal
-        open={modalType === "delete"}
-        onClose={closeModal}
-        ariaLabel="Delete Project"
-      >
-        <div className="space-y-4">
-          <h2 className="text-xl font-semibold">Delete Project</h2>
-          <p className="text-gray-600">
-            Are you sure you want to delete{" "}
-            <span className="font-semibold">{selectedProject?.name}</span>? This
-            action cannot be undone.
-          </p>
-          <div className="flex justify-end gap-2">
-            <button
-              onClick={closeModal}
-              className="px-4 py-2 rounded-lg border hover:bg-gray-100"
-            >
-              Cancel
-            </button>
-            <button
-              onClick={handleDeleteProject}
-              className="px-4 py-2 rounded-lg bg-red-600 text-white hover:bg-red-700"
-            >
-              Delete
-            </button>
-          </div>
-        </div>
-      </Modal>
-
-      {/* Tabs for projects */}
-      <div className="flex items-center px-6 py-2 border-b bg-white">
-        {projects.map((project) => (
-          <div key={project.id} className="flex items-center mr-2">
-            <button
-              onClick={() => handleProjectSwitch(project.id)}
-              className={`px-3 py-1 rounded-l-lg font-medium ${
-                activeProjectId === project.id
-                  ? "bg-purple-100 text-purple-700"
-                  : "hover:bg-gray-100"
-              }`}
-            >
-              {project.name}
-            </button>
-            <Menu as="div" className="relative">
-              <Menu.Button
-                className={`px-2 py-1 rounded-r-lg ${
-                  activeProjectId === project.id
-                    ? "bg-purple-100 text-purple-700 hover:bg-purple-200"
-                    : "hover:bg-gray-100"
-                }`}
-              >
-                <svg
-                  className="w-4 h-4"
-                  fill="currentColor"
-                  viewBox="0 0 16 16"
-                >
-                  <circle cx="8" cy="3" r="1.5" />
-                  <circle cx="8" cy="8" r="1.5" />
-                  <circle cx="8" cy="13" r="1.5" />
-                </svg>
-              </Menu.Button>
-              <Menu.Items className="absolute left-0 mt-1 w-40 bg-white rounded-lg shadow-lg border border-gray-200 py-1 z-10">
-                <Menu.Item>
-                  {({ active }) => (
-                    <button
-                      onClick={() => openEditModal(project)}
-                      className={`w-full text-left px-4 py-2 text-sm ${
-                        active ? "bg-gray-100" : ""
-                      }`}
-                    >
-                      Edit
-                    </button>
-                  )}
-                </Menu.Item>
-                <Menu.Item>
-                  {({ active }) => (
-                    <button
-                      onClick={() => openDeleteModal(project)}
-                      className={`w-full text-left px-4 py-2 text-sm text-red-600 ${
-                        active ? "bg-gray-100" : ""
-                      }`}
-                      disabled={projects.length === 1}
-                    >
-                      Delete
-                    </button>
-                  )}
-                </Menu.Item>
-              </Menu.Items>
-            </Menu>
-          </div>
-        ))}
-        <button
-          onClick={openCreateModal}
-          className="px-2 py-1 rounded-lg border hover:bg-gray-100"
+      {(projectModalState.type === "create" || projectModalState.type === "edit") && (
+        <div
+          className="fixed inset-0 z-[9999] flex items-center justify-center"
+          role="dialog"
+          aria-modal="true"
+          aria-label={projectModalState.type === "create" ? "Create Project" : "Edit Project"}
         >
-          + Add Project
-        </button>
-      </div>
+          {/* Backdrop */}
+          <div
+            onClick={closeModal}
+            className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm animate-[fade-in_var(--motion-d2)_var(--ease-standard)_both]"
+          />
+
+          {/* Modal Panel */}
+          <div className="absolute inset-0 grid place-items-center p-4">
+            <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-[0_10px_24px_rgba(0,0,0,0.10)] animate-[scale-in_var(--motion-d3)_var(--ease-standard)_both]">
+              {/* Header */}
+              <div className="p-5 pb-4 flex items-start justify-between border-b border-slate-200">
+                <div className="min-w-0">
+                  <h2 className="text-xl font-semibold text-slate-900">
+                    {projectModalState.type === "create" ? "Create Project" : "Edit Project"}
+                  </h2>
+                  <p className="text-sm text-slate-600 mt-1">
+                    {projectModalState.type === "create"
+                      ? "Create a new project to organize your tasks"
+                      : "Update your project name"}
+                  </p>
+                </div>
+                <button
+                  className="grid place-items-center size-9 rounded-xl border border-slate-200 bg-white text-slate-700 shadow-sm hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-400 transition-colors duration-[120ms]"
+                  aria-label="Close"
+                  onClick={closeModal}
+                >
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+                  </svg>
+                </button>
+              </div>
+
+              {/* Body */}
+              <div className="px-5 py-4">
+                <label htmlFor="project-name" className="text-sm font-medium text-slate-900">
+                  Project Name <span className="text-rose-500">*</span>
+                </label>
+                <div className="mt-2">
+                  <input
+                    id="project-name"
+                    type="text"
+                    value={projectName}
+                    onChange={(e) => setProjectName(e.target.value)}
+                    placeholder="Enter project name"
+                    maxLength={60}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400 transition-all duration-[120ms]"
+                    autoFocus
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && projectName.trim()) {
+                        projectModalState.type === "create"
+                          ? handleCreateProject()
+                          : handleUpdateProject()
+                      }
+                      if (e.key === "Escape") {
+                        closeModal()
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+
+              {/* Footer */}
+              <div className="p-5 pt-3 flex items-center justify-end gap-2 border-t border-slate-200">
+                <button
+                  onClick={closeModal}
+                  className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-400 transition-colors duration-[120ms]"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={
+                    projectModalState.type === "create"
+                      ? handleCreateProject
+                      : handleUpdateProject
+                  }
+                  disabled={!projectName.trim()}
+                  className={`rounded-xl px-4 py-2 text-sm font-medium shadow focus:outline-none focus:ring-2 focus:ring-offset-2 transition-all duration-[120ms] ${
+                    projectName.trim()
+                      ? "bg-indigo-600 text-white hover:bg-indigo-500 focus:ring-indigo-400 active:scale-[0.98]"
+                      : "bg-slate-200 text-slate-500 cursor-not-allowed"
+                  }`}
+                >
+                  {projectModalState.type === "create" ? "Create Project" : "Save Changes"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Dialog */}
+      <ConfirmDialog
+        open={projectModalState.type === "delete"}
+        onClose={closeModal}
+        onConfirm={handleDeleteProject}
+        title="Delete project"
+        entityName={projectModalState.project?.name}
+        description="All tasks in this project will also be deleted. This action can't be undone."
+        confirmText="Delete"
+      />
 
       {/* Task Creation/Edit Modal */}
       <CreateTaskModal
@@ -727,91 +961,100 @@ export default function DashProjects() {
         onUpdate={handleUpdateTask}
       />
 
-      {/* Delete Confirmation Modal */}
-      <Modal
+      {/* Delete Confirmation Dialog */}
+      <ConfirmDialog
         open={deleteModalOpen}
         onClose={() => {
           setDeleteModalOpen(false)
           setTaskToDelete(null)
         }}
-        ariaLabel="Delete Task"
-      >
-        <div className="space-y-4">
-          <h2 className="text-xl font-semibold">Delete Task</h2>
-          <p className="text-gray-600">
-            Are you sure you want to delete this task?
-          </p>
-          <div className="flex justify-end gap-2">
-            <button
-              onClick={() => {
-                setDeleteModalOpen(false)
-                setTaskToDelete(null)
-              }}
-              className="px-4 py-2 rounded-lg border hover:bg-gray-100"
-            >
-              Cancel
-            </button>
-            <button
-              onClick={handleConfirmDelete}
-              className="px-4 py-2 rounded-lg bg-red-600 text-white hover:bg-red-700"
-            >
-              Delete
-            </button>
-          </div>
-        </div>
-      </Modal>
+        onConfirm={handleConfirmDelete}
+        title="Delete task"
+        entityName={taskToDelete?.title}
+        description="Are you sure you want to delete this task? This action can't be undone."
+        confirmText="Delete"
+      />
 
       {/* Project Content */}
       <div className="p-6 overflow-y-auto h-full">
         {tasksLoading ? (
           <div className="flex items-center justify-center h-full">
-            <div className="text-gray-500">Loading tasks...</div>
+            <div className="text-slate-500">Loading tasks...</div>
           </div>
         ) : (
-          <DndContext
-            sensors={sensors}
-            onDragStart={handleDragStart}
-            onDragEnd={handleDragEnd}
-          >
-            <div className="grid grid-cols-3 gap-6">
+          <div className="relative">
+            <div className="grid grid-cols-3 gap-6 select-none">
               <KanbanColumn
                 title="Not Started"
                 status="not_started"
-                tasks={tasksByStatus.not_started}
+                tasks={filteredTasksByStatus.not_started}
                 onAddTask={handleAddTask}
                 onTaskClick={handleTaskClick}
                 onDeleteTask={handleDeleteTaskClick}
-                activeId={activeId}
+                onToggleComplete={handleToggleComplete}
+                colRef={(el) => (colRefs.current.not_started = el)}
+                setCardRef={setCardRef}
+                drag={drag}
+                onStartDrag={startDrag}
               />
               <KanbanColumn
                 title="In Progress"
                 status="in_progress"
-                tasks={tasksByStatus.in_progress}
+                tasks={filteredTasksByStatus.in_progress}
                 onAddTask={handleAddTask}
                 onTaskClick={handleTaskClick}
                 onDeleteTask={handleDeleteTaskClick}
-                activeId={activeId}
+                onToggleComplete={handleToggleComplete}
+                colRef={(el) => (colRefs.current.in_progress = el)}
+                setCardRef={setCardRef}
+                drag={drag}
+                onStartDrag={startDrag}
               />
               <KanbanColumn
                 title="Done"
                 status="done"
-                tasks={tasksByStatus.done}
+                tasks={filteredTasksByStatus.done}
                 onAddTask={handleAddTask}
                 onTaskClick={handleTaskClick}
                 onDeleteTask={handleDeleteTaskClick}
-                activeId={activeId}
+                onToggleComplete={handleToggleComplete}
+                colRef={(el) => (colRefs.current.done = el)}
+                setCardRef={setCardRef}
+                drag={drag}
+                onStartDrag={startDrag}
               />
             </div>
-            <DragOverlay>
-              {activeDragTask ? (
+
+            {/* Drag ghost */}
+            {drag && (
+              <div
+                style={{
+                  position: "fixed",
+                  left: drag.x - drag.dx,
+                  top: drag.y - drag.dy,
+                  width: drag.w,
+                  pointerEvents: "none",
+                  zIndex: 50,
+                  transform: "translateZ(0) scale(1.01)"
+                }}
+                className="shadow-[0_10px_24px_rgba(0,0,0,0.10)] rounded-2xl"
+              >
                 <TaskCard
-                  task={activeDragTask}
+                  task={drag.card}
                   onClick={() => {}}
                   onDelete={() => {}}
                 />
-              ) : null}
-            </DragOverlay>
-          </DndContext>
+              </div>
+            )}
+
+            {/* Completion bursts */}
+            {bursts.map((b) => (
+              <CompletionBurst key={b.id} x={b.x} y={b.y} />
+            ))}
+
+            {/* Completion toast */}
+            {toast && <CompletionToast taskTitle={toast.title} onUndo={undoCompletion} />}
+          </div>
         )}
       </div>
     </main>
