@@ -6,6 +6,8 @@ import type { TaskPriority, TaskStatus } from "~/utils/db"
 import { useUser } from "~/hooks/useUser"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
 import { useProjects } from "~/hooks/useProjects"
+import { track } from "~/utils/analytics"
+import Portal from "./Portal"
 
 type SearchFilterBarProps = {
   filterControls: UseTaskFiltersReturn
@@ -29,6 +31,9 @@ export default function SearchFilterBar({
   const [searchInput, setSearchInput] = useState(filterControls.filters.searchQuery)
   const [showAdvanced, setShowAdvanced] = useState(false)
   const debounceRef = useRef<NodeJS.Timeout>()
+  const lastTrackedSearchRef = useRef<string>("")
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  const [position, setPosition] = useState({ top: 0, left: 0 })
 
   // Sync searchInput with external filter changes (e.g., "Clear all")
   useEffect(() => {
@@ -43,6 +48,16 @@ export default function SearchFilterBar({
 
     debounceRef.current = setTimeout(() => {
       filterControls.setSearchQuery(searchInput)
+
+      // Track search usage only if it's different from last tracked search
+      const trimmedSearch = searchInput.trim()
+      if (trimmedSearch && userDoc?.activeWorkspaceId && trimmedSearch !== lastTrackedSearchRef.current) {
+        track.searchPerformed(userDoc.activeWorkspaceId, trimmedSearch.length)
+        lastTrackedSearchRef.current = trimmedSearch
+      } else if (!trimmedSearch) {
+        // Reset the ref when search is cleared
+        lastTrackedSearchRef.current = ""
+      }
     }, 300)
 
     return () => {
@@ -50,11 +65,31 @@ export default function SearchFilterBar({
         clearTimeout(debounceRef.current)
       }
     }
-  }, [searchInput, filterControls])
+  }, [searchInput, filterControls.setSearchQuery, userDoc?.activeWorkspaceId])
 
   const handleClearSearch = () => {
     setSearchInput("")
     filterControls.clearSearch()
+  }
+
+  const handleToggleQuickFilter = (filterType: string) => {
+    const isCurrentlyActive = filterControls.isQuickFilterActive(filterType as any)
+    filterControls.toggleQuickFilter(filterType as any)
+
+    // Track quick filter toggle
+    if (userDoc?.activeWorkspaceId) {
+      track.quickFilterApplied(filterType, userDoc.activeWorkspaceId, !isCurrentlyActive)
+    }
+  }
+
+  const updatePosition = () => {
+    if (buttonRef.current) {
+      const rect = buttonRef.current.getBoundingClientRect()
+      setPosition({
+        top: rect.bottom + 8,
+        left: rect.right - 320 // 320px = w-80 (20rem * 16px)
+      })
+    }
   }
 
   const isFiltered = filterControls.activeFilterCount > 0
@@ -101,24 +136,41 @@ export default function SearchFilterBar({
 
       {/* Filter Dropdown */}
       <Menu as="div" className="relative">
-        <Menu.Button className="inline-flex items-center gap-2 rounded-2xl border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-700 shadow-sm hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-400 active:scale-[0.98] transition-[transform,background-color] duration-[var(--motion-d1)]">
-          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth={2}
-              d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"
-            />
-          </svg>
-          Filters
-          {filterControls.activeFilterCount > 0 && (
-            <span className="px-1.5 py-0.5 text-xs font-medium bg-indigo-50 text-indigo-700 rounded-full">
-              {filterControls.activeFilterCount}
-            </span>
-          )}
-        </Menu.Button>
+        {({ open }) => (
+          <>
+            <Menu.Button
+              ref={buttonRef}
+              onClick={updatePosition}
+              className="inline-flex items-center gap-2 rounded-2xl border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-700 shadow-sm hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-400 active:scale-[0.98] transition-[transform,background-color] duration-[var(--motion-d1)]"
+            >
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2}
+                  d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"
+                />
+              </svg>
+              Filters
+              {filterControls.activeFilterCount > 0 && (
+                <span className="px-1.5 py-0.5 text-xs font-medium bg-indigo-50 text-indigo-700 rounded-full">
+                  {filterControls.activeFilterCount}
+                </span>
+              )}
+            </Menu.Button>
 
-        <Menu.Items className="absolute right-0 mt-2 w-80 bg-white rounded-2xl shadow-lg border border-slate-200 py-2 z-20 max-h-[600px] overflow-y-auto animate-menu-in">
+            {open && (
+              <Portal>
+                <Menu.Items
+                  static
+                  className="w-80 bg-white rounded-2xl shadow-lg border border-slate-200 py-2 max-h-[600px] overflow-y-auto animate-menu-in"
+                  style={{
+                    position: 'fixed',
+                    top: `${position.top}px`,
+                    left: `${position.left}px`,
+                    zIndex: 10000
+                  }}
+                >
           {/* Quick Filters Section */}
           <div className="px-4 py-2">
             <div className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-2">
@@ -128,35 +180,35 @@ export default function SearchFilterBar({
               <label className="flex items-center gap-2.5 cursor-pointer hover:bg-indigo-50 px-2 py-1.5 rounded-lg transition-colors duration-[var(--motion-d1)]">
                 <AnimatedCheckbox
                   checked={filterControls.isQuickFilterActive("my_tasks")}
-                  onChange={() => filterControls.toggleQuickFilter("my_tasks")}
+                  onChange={() => handleToggleQuickFilter("my_tasks")}
                 />
                 <span className="text-sm text-slate-600">My Tasks Only</span>
               </label>
               <label className="flex items-center gap-2.5 cursor-pointer hover:bg-indigo-50 px-2 py-1.5 rounded-lg transition-colors duration-[var(--motion-d1)]">
                 <AnimatedCheckbox
                   checked={filterControls.isQuickFilterActive("unassigned")}
-                  onChange={() => filterControls.toggleQuickFilter("unassigned")}
+                  onChange={() => handleToggleQuickFilter("unassigned")}
                 />
                 <span className="text-sm text-slate-600">Unassigned</span>
               </label>
               <label className="flex items-center gap-2.5 cursor-pointer hover:bg-indigo-50 px-2 py-1.5 rounded-lg transition-colors duration-[var(--motion-d1)]">
                 <AnimatedCheckbox
                   checked={filterControls.isQuickFilterActive("due_this_week")}
-                  onChange={() => filterControls.toggleQuickFilter("due_this_week")}
+                  onChange={() => handleToggleQuickFilter("due_this_week")}
                 />
                 <span className="text-sm text-slate-600">Due This Week</span>
               </label>
               <label className="flex items-center gap-2.5 cursor-pointer hover:bg-indigo-50 px-2 py-1.5 rounded-lg transition-colors duration-[var(--motion-d1)]">
                 <AnimatedCheckbox
                   checked={filterControls.isQuickFilterActive("overdue")}
-                  onChange={() => filterControls.toggleQuickFilter("overdue")}
+                  onChange={() => handleToggleQuickFilter("overdue")}
                 />
                 <span className="text-sm text-slate-600">Overdue</span>
               </label>
               <label className="flex items-center gap-2.5 cursor-pointer hover:bg-indigo-50 px-2 py-1.5 rounded-lg transition-colors duration-[var(--motion-d1)]">
                 <AnimatedCheckbox
                   checked={filterControls.isQuickFilterActive("high_priority")}
-                  onChange={() => filterControls.toggleQuickFilter("high_priority")}
+                  onChange={() => handleToggleQuickFilter("high_priority")}
                 />
                 <span className="text-sm text-slate-600">High Priority</span>
               </label>
@@ -306,26 +358,30 @@ export default function SearchFilterBar({
                 Showing {filteredTaskCount} of {totalTaskCount}
               </span>
             )}
-          </div>
-        </Menu.Items>
-      </Menu>
+                  </div>
+                </Menu.Items>
+              </Portal>
+            )}
 
-      {/* Motion styles - per PolarTask design system */}
-      <style>{`
-        @keyframes menu-in {
-          0% {
-            opacity: 0;
-            transform: translateY(-8px);
-          }
-          100% {
-            opacity: 1;
-            transform: translateY(0);
-          }
-        }
-        .animate-menu-in {
-          animation: menu-in 180ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
-        }
-      `}</style>
+            {/* Motion styles - per PolarTask design system */}
+            <style>{`
+              @keyframes menu-in {
+                0% {
+                  opacity: 0;
+                  transform: translateY(-8px);
+                }
+                100% {
+                  opacity: 1;
+                  transform: translateY(0);
+                }
+              }
+              .animate-menu-in {
+                animation: menu-in 180ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+              }
+            `}</style>
+          </>
+        )}
+      </Menu>
     </div>
   )
 }
