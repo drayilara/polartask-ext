@@ -10,6 +10,7 @@ import {
   detectAssigneeChanges,
   detectTaskChanges
 } from "~/utils/taskNotifications"
+import { track } from "~/utils/analytics"
 import Modal from "./Modal"
 import KanbanColumn from "./KanbanColumn"
 import CreateTaskModal from "./CreateTaskModal"
@@ -371,10 +372,13 @@ export default function DashProjects({
   }, [userDoc?.activeProjectId, projects, activeProjectId, onActiveProjectIdChange])
 
   const handleProjectSwitch = async (projectId: string) => {
-    if (!userDoc?.uid) return
+    if (!userDoc?.uid || !userDoc?.activeWorkspaceId) return
     onActiveProjectIdChange(projectId)
     try {
       await setActiveProject(userDoc.uid, projectId)
+
+      // Track project switch
+      track.projectSwitched(projectId, userDoc.activeWorkspaceId)
     } catch (error) {
       console.error("Failed to set active project:", error)
     }
@@ -411,6 +415,10 @@ export default function DashProjects({
         projectName.trim()
       )
       onActiveProjectIdChange(newProjectId)
+
+      // Track project creation
+      track.projectCreated(newProjectId, userDoc.activeWorkspaceId)
+
       closeModal()
     } catch (error) {
       console.error("Failed to create project:", error)
@@ -431,6 +439,10 @@ export default function DashProjects({
       await updateProject(userDoc.activeWorkspaceId, projectModalState.project.id, {
         name: projectName.trim()
       })
+
+      // Track project update
+      track.projectUpdated(projectModalState.project.id, userDoc.activeWorkspaceId)
+
       closeModal()
     } catch (error) {
       console.error("Failed to update project:", error)
@@ -446,12 +458,24 @@ export default function DashProjects({
     try {
       await deleteProject(userDoc.activeWorkspaceId, projectModalState.project.id)
 
-      // If deleting the active project, switch to another one
-      if (activeProjectId === projectModalState.project.id && projects.length > 1) {
-        const nextProject = projects.find((p) => p.id !== projectModalState.project.id)
-        if (nextProject && userDoc?.uid) {
-          await setActiveProject(userDoc.uid, nextProject.id)
-          onActiveProjectIdChange(nextProject.id)
+      // Track project deletion
+      track.projectDeleted(projectModalState.project.id, userDoc.activeWorkspaceId)
+
+      // If deleting the active project, switch to another one or clear if it's the last project
+      if (activeProjectId === projectModalState.project.id) {
+        if (projects.length > 1) {
+          // Switch to another project
+          const nextProject = projects.find((p) => p.id !== projectModalState.project.id)
+          if (nextProject && userDoc?.uid) {
+            await setActiveProject(userDoc.uid, nextProject.id)
+            onActiveProjectIdChange(nextProject.id)
+          }
+        } else {
+          // This was the last project, clear activeProjectId
+          onActiveProjectIdChange(null)
+          if (userDoc?.uid) {
+            await setActiveProject(userDoc.uid, "")
+          }
         }
       }
 
@@ -491,11 +515,11 @@ export default function DashProjects({
     assignees: string[]
     tags: string[]
   }) => {
-    if (!userDoc?.uid || !userDoc?.activeWorkspaceId) {
+    if (!userDoc?.uid || !userDoc?.activeWorkspaceId || !activeProjectId) {
       throw new Error("User not authenticated")
     }
 
-    await createTask({
+    const taskId = await createTask({
       userId: userDoc.uid,
       title: data.title,
       description: data.description,
@@ -511,6 +535,23 @@ export default function DashProjects({
       endTime: data.endTime,
       assignees: data.assignees,
       tags: data.tags
+    })
+
+    // Track task creation
+    track.taskCreated({
+      taskId: taskId || 'unknown',
+      workspaceId: userDoc.activeWorkspaceId,
+      projectId: activeProjectId,
+      status: data.status,
+      priority: data.priority,
+      hasAssignees: data.assignees.length > 0,
+      assigneeCount: data.assignees.length,
+      hasSubtasks: data.subtasks.length > 0,
+      hasTags: data.tags.length > 0,
+      hasDueDate: !!data.endDate,
+      fromView: 'team',
+      creatorIsAssignee: data.assignees.includes(userDoc.uid),
+      hasMultipleAssignees: data.assignees.length > 1
     })
 
     // Send assignment notifications if there are assignees
@@ -652,6 +693,16 @@ export default function DashProjects({
     )
     const hasNonAssigneeChanges = taskChanges.some((change) => change.field !== "assignees")
 
+    // Track task update
+    if (taskChanges.length > 0) {
+      track.taskUpdated({
+        taskId,
+        workspaceId: userDoc.activeWorkspaceId,
+        projectId: activeProjectId,
+        fieldsChanged: taskChanges.map(c => c.field)
+      })
+    }
+
     if (taskChanges.length > 0 && hasNonAssigneeChanges && (!isCompletingTask || hasNonCompletionChanges)) {
       const assigneesToNotify = data.assignees !== undefined ? data.assignees : currentTask.assignees || []
 
@@ -674,10 +725,18 @@ export default function DashProjects({
   }
 
   const handleConfirmDelete = async () => {
-    if (!taskToDelete) return
+    if (!taskToDelete || !userDoc?.activeWorkspaceId || !activeProjectId) return
 
     try {
       await deleteTask(taskToDelete.id)
+
+      // Track task deletion
+      track.taskDeleted({
+        taskId: taskToDelete.id,
+        workspaceId: userDoc.activeWorkspaceId,
+        projectId: activeProjectId
+      })
+
       setDeleteModalOpen(false)
       setTaskToDelete(null)
     } catch (error) {
@@ -730,6 +789,28 @@ export default function DashProjects({
       const isCompletingTask = to === "done" && from !== "done"
 
       await moveTask(cardId, to, newOrder)
+
+      // Track status change
+      track.taskStatusChanged({
+        taskId: cardId,
+        workspaceId: userDoc.activeWorkspaceId,
+        projectId: activeProjectId,
+        fromStatus: from,
+        toStatus: to,
+        viaMethod: 'drag'
+      })
+
+      // Track task completion if completing
+      if (isCompletingTask) {
+        const timeToCompleteMs = Date.now() - movedTask.createdAt.toMillis()
+        track.taskCompleted({
+          taskId: cardId,
+          workspaceId: userDoc.activeWorkspaceId,
+          projectId: activeProjectId,
+          timeToCompleteMs,
+          fromView: 'team'
+        })
+      }
 
       // Trigger completion UI
       if (isCompletingTask) {
@@ -829,17 +910,9 @@ export default function DashProjects({
     setToast(null)
   }
 
-  if (loading) {
-    return (
-      <main className="flex-1 overflow-hidden flex items-center justify-center">
-        <div className="text-slate-500">Loading projects...</div>
-      </main>
-    )
-  }
-
   return (
-    <main className="flex-1 overflow-hidden">
-      {/* Create/Edit Project Modal */}
+    <>
+      {/* Create/Edit Project Modal - Always rendered */}
       {(projectModalState.type === "create" || projectModalState.type === "edit") && (
         <div
           className="fixed inset-0 z-[9999] flex items-center justify-center"
@@ -937,7 +1010,7 @@ export default function DashProjects({
         </div>
       )}
 
-      {/* Delete Confirmation Dialog */}
+      {/* Delete Confirmation Dialog - Always rendered */}
       <ConfirmDialog
         open={projectModalState.type === "delete"}
         onClose={closeModal}
@@ -948,7 +1021,7 @@ export default function DashProjects({
         confirmText="Delete"
       />
 
-      {/* Task Creation/Edit Modal */}
+      {/* Task Creation/Edit Modal - Always rendered */}
       <CreateTaskModal
         open={taskModalOpen}
         status={taskModalStatus}
@@ -961,7 +1034,7 @@ export default function DashProjects({
         onUpdate={handleUpdateTask}
       />
 
-      {/* Delete Confirmation Dialog */}
+      {/* Delete Task Confirmation Dialog - Always rendered */}
       <ConfirmDialog
         open={deleteModalOpen}
         onClose={() => {
@@ -975,14 +1048,51 @@ export default function DashProjects({
         confirmText="Delete"
       />
 
-      {/* Project Content */}
-      <div className="p-6 overflow-y-auto h-full">
+      {/* Conditional Content Rendering */}
+      {loading ? (
+        <main className="flex-1 overflow-hidden flex items-center justify-center">
+          <div className="text-slate-500">Loading projects...</div>
+        </main>
+      ) : projects.length === 0 ? (
+        <main className="flex-1 overflow-hidden flex items-center justify-center bg-slate-50">
+          <div className="text-center max-w-md px-6">
+            {/* Icon */}
+            <div className="mx-auto w-16 h-16 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center mb-4">
+              <svg className="w-8 h-8 text-indigo-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
+              </svg>
+            </div>
+
+            {/* Heading */}
+            <h2 className="text-xl font-semibold text-slate-900 mb-2">No projects yet</h2>
+
+            {/* Description */}
+            <p className="text-sm text-slate-600 mb-6">
+              Get started by creating your first project. Projects help you organize and manage your tasks efficiently.
+            </p>
+
+            {/* Create Project Button */}
+            <button
+              onClick={openCreateModal}
+              className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white shadow hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-400 active:scale-[0.98] transition-all duration-[var(--motion-d1)]"
+            >
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+              </svg>
+              Create Project
+            </button>
+          </div>
+        </main>
+      ) : (
+        <main className="flex-1 overflow-hidden">
+          {/* Project Content */}
+          <div className="p-6 overflow-y-auto h-full">
         {tasksLoading ? (
           <div className="flex items-center justify-center h-full">
             <div className="text-slate-500">Loading tasks...</div>
           </div>
         ) : (
-          <div className="relative">
+          <div className="relative mb-[50px]">
             <div className="grid grid-cols-3 gap-6 select-none">
               <KanbanColumn
                 title="Not Started"
@@ -1056,7 +1166,9 @@ export default function DashProjects({
             {toast && <CompletionToast taskTitle={toast.title} onUndo={undoCompletion} />}
           </div>
         )}
-      </div>
-    </main>
+          </div>
+        </main>
+      )}
+    </>
   )
 }

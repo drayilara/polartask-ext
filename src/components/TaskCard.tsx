@@ -218,12 +218,22 @@ export default function TaskCard({ task, onClick, onDelete, onToggleComplete, on
 
           {/* Mail attachments */}
           {task.mailAttachments.length > 0 && (
-            <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-slate-600">
+            <button
+              onClick={(e) => {
+                e.stopPropagation()
+                // Open first email attachment in Gmail
+                if (task.mailAttachments[0]?.gmailUrl) {
+                  window.open(task.mailAttachments[0].gmailUrl, '_blank')
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-slate-600 hover:bg-indigo-50 hover:border-indigo-300 hover:text-indigo-700 transition-colors duration-d1 cursor-pointer"
+              title="View email in Gmail"
+            >
               <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="1.6">
                 <path d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
               </svg>
               {task.mailAttachments.length}
-            </span>
+            </button>
           )}
 
           {/* Tags counter */}

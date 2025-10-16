@@ -4,11 +4,15 @@ import { useHashRoute } from "~/hooks/useHashRoute"
 import { useGmailMount } from "~/hooks/useGmailMount"
 import Canvas from "~/components/Canvas"
 import { useLeftNav } from "~/hooks/useLeftNav"
-import { useRef, useCallback } from "react"
+import { useRef, useCallback, useState } from "react"
 import cssText from "data-text:~style.css"
 import { useDynamicTitle } from "~/hooks/useDynamicTitle"
 import { useCaptureInvite } from "~/hooks/useInviteCapture"
+import { useGmailCapture } from "~/hooks/useGmailCapture"
+import { useAuth } from "~/hooks/useAuth"
 import { AppProvider } from "~/context/AppContext"
+import EmailCaptureModal from "~/components/EmailCaptureModal"
+import type { EmailData } from "~/utils/gmailParser"
 
 export const getStyle = () => {
   const style = document.createElement("style")
@@ -32,13 +36,35 @@ function PolarHashCanvas() {
 
 
 export default function Main() {
+  const [captureModalOpen, setCaptureModalOpen] = useState(false)
+  const [capturedEmail, setCapturedEmail] = useState<EmailData | null>(null)
+  const { isAuthenticated } = useAuth()
+
+  const handleCaptureEmail = useCallback((emailData: EmailData) => {
+    setCapturedEmail(emailData)
+    setCaptureModalOpen(true)
+  }, [])
+
+  const handleCloseModal = useCallback(() => {
+    setCaptureModalOpen(false)
+    setCapturedEmail(null)
+  }, [])
+
+  // Call all hooks unconditionally (React Rules of Hooks)
+  useLeftNav()
+  useDynamicTitle()
+  useCaptureInvite()
+  useGmailCapture(handleCaptureEmail, isAuthenticated)
+
   if (FEATURE_HASH_ROUTING) {
-    useLeftNav()
-    useDynamicTitle()
-    useCaptureInvite()
     return (
       <AppProvider>
         <PolarHashCanvas />
+        <EmailCaptureModal
+          email={capturedEmail}
+          open={captureModalOpen}
+          onClose={handleCloseModal}
+        />
       </AppProvider>
     )
   }

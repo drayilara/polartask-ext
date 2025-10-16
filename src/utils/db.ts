@@ -127,6 +127,152 @@ export type TaskDoc = {
 // -----------------
 // Workspaces
 // -----------------
+export async function createWorkspace(
+  db: Firestore,
+  userId: string,
+  name: string
+): Promise<string> {
+  const wsRef = doc(collection(db, "workspaces"))
+  const workspaceId = wsRef.id
+
+  const projectRef = doc(collection(db, `workspaces/${workspaceId}/projects`))
+  const projectId = projectRef.id
+
+  const batch = writeBatch(db)
+
+  // Create workspace
+  batch.set(wsRef, {
+    id: workspaceId,
+    name,
+    ownerUid: userId,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  })
+
+  // Create default project
+  batch.set(projectRef, {
+    id: projectId,
+    name: "My First Project",
+    workspaceId,
+    createdBy: userId,
+    order: 0,
+    isDefault: true,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  })
+
+  // Create member in workspace subcollection
+  batch.set(doc(db, `workspaces/${workspaceId}/members/${userId}`), {
+    userId,
+    role: "owner",
+    joinedAt: serverTimestamp()
+  })
+
+  // Create flat membership record
+  batch.set(doc(db, "memberships", `${workspaceId}_${userId}`), {
+    workspaceId,
+    userId,
+    role: "owner",
+    joinedAt: serverTimestamp()
+  })
+
+  // Add workspace to user's workspaceIds array
+  batch.set(
+    doc(db, "users", userId),
+    {
+      workspaceIds: arrayUnion(workspaceId),
+      activeWorkspaceId: workspaceId,
+      activeProjectId: projectId,
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  )
+
+  await batch.commit()
+  return workspaceId
+}
+
+export async function updateWorkspace(
+  db: Firestore,
+  workspaceId: string,
+  updates: { name?: string }
+): Promise<void> {
+  await setDoc(
+    doc(db, `workspaces/${workspaceId}`),
+    {
+      ...updates,
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  )
+}
+
+export async function deleteWorkspace(
+  db: Firestore,
+  workspaceId: string
+): Promise<void> {
+  // Get all projects in workspace
+  const projectsRef = collection(db, `workspaces/${workspaceId}/projects`)
+  const projectsSnapshot = await getDocs(projectsRef)
+
+  const batch = writeBatch(db)
+
+  // Delete all tasks in each project
+  for (const projectDoc of projectsSnapshot.docs) {
+    const projectId = projectDoc.id
+    const tasksRef = collection(db, `workspaces/${workspaceId}/projects/${projectId}/tasks`)
+    const tasksSnapshot = await getDocs(tasksRef)
+
+    tasksSnapshot.forEach((taskDoc) => {
+      batch.delete(taskDoc.ref)
+    })
+
+    // Delete the project
+    batch.delete(projectDoc.ref)
+  }
+
+  // Delete all members
+  const membersRef = collection(db, `workspaces/${workspaceId}/members`)
+  const membersSnapshot = await getDocs(membersRef)
+  membersSnapshot.forEach((memberDoc) => {
+    batch.delete(memberDoc.ref)
+  })
+
+  // Delete all flat memberships
+  const membershipsQuery = query(
+    collection(db, "memberships"),
+    where("workspaceId", "==", workspaceId)
+  )
+  const membershipsSnapshot = await getDocs(membershipsQuery)
+  membershipsSnapshot.forEach((membershipDoc) => {
+    batch.delete(membershipDoc.ref)
+  })
+
+  // Delete all pending invites
+  const invitesQuery = query(
+    collection(db, "invites"),
+    where("workspaceId", "==", workspaceId)
+  )
+  const invitesSnapshot = await getDocs(invitesQuery)
+  invitesSnapshot.forEach((inviteDoc) => {
+    batch.delete(inviteDoc.ref)
+  })
+
+  // Remove workspace from all users' workspaceIds
+  membersSnapshot.forEach((memberDoc) => {
+    const userId = memberDoc.data().userId
+    batch.update(doc(db, "users", userId), {
+      workspaceIds: arrayRemove(workspaceId),
+      updatedAt: serverTimestamp()
+    })
+  })
+
+  // Delete the workspace document
+  batch.delete(doc(db, "workspaces", workspaceId))
+
+  await batch.commit()
+}
+
 export async function ensurePrimaryWorkspace(db: Firestore, user: User): Promise<string> {
   const userRef = doc(db, "users", user.uid)
 
@@ -330,6 +476,14 @@ export async function deleteProject(
   projectId: string
 ): Promise<void> {
   const batch = writeBatch(db)
+
+  // Delete all tasks in the project first
+  const tasksRef = collection(db, `workspaces/${workspaceId}/projects/${projectId}/tasks`)
+  const tasksSnapshot = await getDocs(tasksRef)
+
+  tasksSnapshot.forEach((taskDoc) => {
+    batch.delete(taskDoc.ref)
+  })
 
   // Delete the project document
   batch.delete(doc(db, `workspaces/${workspaceId}/projects/${projectId}`))

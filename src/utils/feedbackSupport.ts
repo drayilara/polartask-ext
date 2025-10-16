@@ -56,13 +56,13 @@ export type FeedbackDoc = {
 /**
  * Collect comprehensive metadata about the current context
  */
-function collectMetadata(userDoc: UserDoc | null, workspaceName: string | null, workspaceRole: string | null): SupportRequestMetadata {
+function collectMetadata(userDoc: UserDoc | null, workspaceName: string | null, workspaceRole: string | null, contactEmail?: string): SupportRequestMetadata {
   const isAnonymous = !userDoc || !userDoc.uid
 
   return {
     user: {
       uid: isAnonymous ? "anonymous" : userDoc.uid,
-      email: isAnonymous ? null : (userDoc.email || null),
+      email: isAnonymous ? (contactEmail || null) : (userDoc.email || null),
       displayName: isAnonymous ? null : (userDoc.displayName || null),
       photoURL: isAnonymous ? null : (userDoc.photoURL || userDoc.customPhotoURL || null),
     },
@@ -139,7 +139,8 @@ async function getWorkspaceDetails(userDoc: UserDoc | null): Promise<{ name: str
 export async function submitSupportRequest(
   category: SupportCategory,
   message: string,
-  userDoc: UserDoc | null
+  userDoc: UserDoc | null,
+  contactEmail?: string
 ): Promise<{ success: boolean; error?: string }> {
   try {
     // Validate input
@@ -160,7 +161,7 @@ export async function submitSupportRequest(
     const { name: workspaceName, role: workspaceRole } = await getWorkspaceDetails(userDoc)
 
     // Collect metadata
-    const metadata = collectMetadata(userDoc, workspaceName, workspaceRole)
+    const metadata = collectMetadata(userDoc, workspaceName, workspaceRole, contactEmail)
 
     // Save to Firestore
     const docRef = await addDoc(collection(db, "support-requests"), {

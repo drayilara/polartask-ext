@@ -31,6 +31,7 @@ import {
 import { getInviteContext, clearInviteContext } from "~/utils/inviteContext"
 
 import {db, auth, app} from "~/utils/firebase"
+import { track } from "~/utils/analytics"
 
 
 // -----------------
@@ -126,6 +127,12 @@ export function useAuth(): UseAuthReturn {
                   alsoDefaultIfMissing: true
                 })
                 setInviteFailures([])
+
+                // Track successful invite acceptance
+                if (inviteId) {
+                  track.inviteAccepted(inviteId, r.workspaceId, u.uid)
+                }
+
                 await clearInviteContext() // success → forget the context
               } else {
                 // 3b) Show a single failure and log it
@@ -140,6 +147,11 @@ export function useAuth(): UseAuthReturn {
                   setInviteFailures([failure])
                   await logInviteFailure(db, u.uid, failure)
 
+                  // Track invite failure
+                  if (inviteId) {
+                    track.inviteFailed(inviteId, r.code, workspaceId ?? undefined)
+                  }
+
                   // IMPORTANT:
                   // Keep the invite context for MISMATCH so the user can re-auth with the right account.
                   // Clear it for all other failures to avoid loops.
@@ -149,8 +161,12 @@ export function useAuth(): UseAuthReturn {
               }
             } else {
               // 4) No targeted link → ensure personal workspace
-              await ensurePrimaryWorkspace(db, u)
+              const workspaceId = await ensurePrimaryWorkspace(db, u)
               setInviteFailures([])
+
+              // Track workspace creation if it's a new workspace (first-time user)
+              // We can't track inside ensurePrimaryWorkspace as it's a utility function
+              // This will only fire for new users as existing users return early
             }
           } else {
             // Signed out → clear any residual errors

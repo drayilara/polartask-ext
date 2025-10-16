@@ -1,0 +1,57 @@
+export default function WelcomeScreen() {
+    return (
+      <div className="min-h-[640px] w-full bg-slate-50 relative overflow-hidden">
+        {/* soft radial glow */}
+        <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-[-40%] h-[60%] rounded-full blur-3xl opacity-40 bg-gradient-to-t from-indigo-200/60 via-indigo-100/40 to-transparent" />
+  
+        {/* Shell spacing to align with app chrome */}
+        <div className="mx-auto max-w-5xl px-4 py-20 md:py-28 animate-fade-in">
+          <div className="mx-auto max-w-2xl text-center">
+            <h1 className="text-3xl md:text-4xl font-extrabold tracking-tight text-slate-900">
+              Welcome to <span className="text-slate-900">PolarTask</span>!
+            </h1>
+            <p className="mt-4 text-slate-600 md:text-lg">
+              Manage your tasks right inside Gmail. Stay organized and get more done with a simple, powerful interface.
+            </p>
+  
+            {/* Primary CTA */}
+            <div className="mt-10 flex flex-col items-center gap-4">
+              <button
+                type="button"
+                className="inline-flex items-center gap-3 rounded-2xl bg-indigo-600 px-5 py-3 text-white font-medium shadow-lg shadow-indigo-600/20 hover:bg-indigo-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-indigo-400 active:scale-[0.98] transition-all"
+                aria-label="Sign in with Google"
+              >
+                <GoogleG />
+                Sign in with Google
+              </button>
+  
+              {/* Help link per spec: underline + brand color */}
+              <a
+                href="#help"
+                className="text-indigo-600 underline underline-offset-2 hover:text-indigo-700 text-sm"
+              >
+                Can't sign in? Get help
+              </a>
+            </div>
+          </div>
+        </div>
+  
+        <style>{`
+          @keyframes fade-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+          .animate-fade-in { animation: fade-in 220ms cubic-bezier(0.2,0.8,0.2,1) both; }
+        `}</style>
+      </div>
+    );
+  }
+  
+  function GoogleG({ size = 18 }) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 48 48" aria-hidden xmlns="http://www.w3.org/2000/svg" className="-ml-1">
+        <path fill="#FFC107" d="M43.611 20.083H42V20H24v8h11.303c-1.649 4.657-6.08 8-11.303 8-6.627 0-12-5.373-12-12s5.373-12 12-12c3.059 0 5.842 1.157 7.96 3.04l5.657-5.657C34.671 6.053 29.671 4 24 4 12.955 4 4 12.955 4 24s8.955 20 20 20 20-8.955 20-20c0-1.341-.138-2.651-.389-3.917z"/>
+        <path fill="#FF3D00" d="M6.306 14.691l6.571 4.817C14.76 15.108 19.03 12 24 12c3.059 0 5.842 1.157 7.96 3.04l5.657-5.657C34.671 6.053 29.671 4 24 4 16.318 4 9.688 8.337 6.306 14.691z"/>
+        <path fill="#4CAF50" d="M24 44c5.166 0 9.86-1.977 13.409-5.197l-6.197-5.238C29.136 35.091 26.708 36 24 36c-5.202 0-9.617-3.317-11.278-7.957l-6.54 5.037C9.518 39.52 16.227 44 24 44z"/>
+        <path fill="#1976D2" d="M43.611 20.083H42V20H24v8h11.303c-.79 2.231-2.226 4.139-4.091 5.565l.003-.002 6.197 5.238C35.164 40.45 40 37 42.395 31.724 43.104 30.045 43.545 28.077 43.545 26c0-2.046-.334-4.016-.934-5.917z"/>
+      </svg>
+    );
+  }
+  

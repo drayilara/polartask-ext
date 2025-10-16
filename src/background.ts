@@ -9,7 +9,7 @@ import { checkDueSoonTasks, checkOverdueTasks } from "~/utils/dueDateChecker"
 function formatSlackMessage(type: "support" | "feedback", data: any): any {
   const isAnonymous = data.metadata.user.uid === "anonymous"
   const userDisplay = isAnonymous
-    ? "Anonymous (from auth screen)"
+    ? `Anonymous User${data.metadata.user.email ? ` (${data.metadata.user.email})` : " (from auth screen)"}`
     : `${data.metadata.user.displayName || "Unknown"} (${data.metadata.user.email || "No email"})`
 
   if (type === "support") {

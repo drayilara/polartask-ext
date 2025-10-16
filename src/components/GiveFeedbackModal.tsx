@@ -3,6 +3,7 @@ import { useState, useEffect, useRef } from "react"
 import { submitFeedback } from "~/utils/feedbackSupport"
 import { useUser } from "~/hooks/useUser"
 import { useToast } from "~/hooks/useToast"
+import { track } from "~/utils/analytics"
 
 type GiveFeedbackModalProps = {
   open: boolean
@@ -63,6 +64,9 @@ export default function GiveFeedbackModal({ open, onClose }: GiveFeedbackModalPr
       const result = await submitFeedback(message, userDoc)
 
       if (result.success) {
+        // Track feedback submitted
+        track.feedbackSubmitted(userDoc?.activeWorkspaceId)
+
         showToast({
           type: "success",
           message: "Thank you for your feedback! We appreciate you helping us improve.",

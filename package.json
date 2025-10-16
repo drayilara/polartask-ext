@@ -14,7 +14,9 @@
     "@heroicons/react": "^2.2.0",
     "firebase": "^12.3.0",
     "framer-motion": "^12.23.22",
+    "lucide-react": "^0.545.0",
     "plasmo": "0.90.5",
+    "posthog-js": "^1.275.2",
     "react": "18.2.0",
     "react-dom": "18.2.0",
     "resend": "^6.1.2"
@@ -47,7 +49,11 @@
       "https://mail.google.com/*",
       "https://accounts.google.com/*",
       "https://api.resend.com/*",
-      "https://hooks.slack.com/*"
+      "https://hooks.slack.com/*",
+      "https://app.posthog.com/*",
+      "https://*.posthog.com/*",
+      "https://eu.i.posthog.com/*",
+      "https://eu-assets.i.posthog.com/*"
     ],
     "background": {
       "service_worker": "background.js"
@@ -58,6 +64,12 @@
         "https://www.googleapis.com/auth/userinfo.email",
         "https://www.googleapis.com/auth/userinfo.profile"
       ]
-    }
+    },
+    "web_accessible_resources": [
+      {
+        "resources": ["zap-slate.svg", "zap-indigo.svg"],
+        "matches": ["https://mail.google.com/*"]
+      }
+    ]
   }
 }

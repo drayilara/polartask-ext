@@ -2,6 +2,7 @@
 // @ts-nocheck
 import { useCallback, useState } from "react"
 import { createInviteInDb } from "~/utils/db"
+import { track } from "~/utils/analytics"
 
 type PerInviteResult = {
   email: string
@@ -181,6 +182,17 @@ export function useInvite() {
         }
 
         console.log("[useInvite] 📝 Summary:", summary)
+
+        // Track invite sent analytics
+        if (items.length > 0) {
+          track.inviteSent(
+            items.length,
+            role as 'member' | 'admin',
+            workspaceId,
+            sent,
+            failed
+          )
+        }
 
         setResult(summary)
         setError(summary.error ?? null)

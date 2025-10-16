@@ -191,3 +191,29 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ========================================
+   PolarTask Gmail Left Nav Styles
+   ======================================== */
+
+/* Hide Gmail's ::before (wrench icon) and ensure ::after renders our custom icon */
+#pt-bear-row .V6.CL::before {
+  display: none !important;
+  content: none !important;
+}
+
+/* Active state for PolarTask nav item (collapsed view) */
+#pt-bear-row .V6.CL.pt-active {
+  background-color: rgba(66, 133, 244, 0.12) !important;
+  border-radius: 12px;
+}
+
+/* Active state for PolarTask nav item (expanded view) */
+#pt-bear-row .V6.CL.Y2.pt-active {
+  background-color: rgba(66, 133, 244, 0.08) !important;
+}
+
+/* Smooth transitions on hover */
+#pt-bear-row .V6.CL {
+  transition: background-color var(--motion-d1) var(--ease-standard);
+}

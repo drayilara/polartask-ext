@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react"
+import { useState, useCallback, useEffect } from "react"
 import DashHeader from "./DashHeader"
 import DashProjects from "./DashProjects"
 import MyTasksView from "./MyTasksView"
@@ -7,12 +7,15 @@ import InviteMember from "./InviteMember"
 import SettingsModal from "./SettingsModal"
 import GetHelpModal from "./GetHelpModal"
 import GiveFeedbackModal from "./GiveFeedbackModal"
+import ConfirmDialog from "./ConfirmDialog"
 import ToastContainer from "./Toast"
 import ActiveFilterBadges from "./ActiveFilterBadges"
 import { ToastProvider } from "~/context/ToastContext"
 import { useTaskFilters } from "~/hooks/useTaskFilters"
 import { useUser } from "~/hooks/useUser"
 import { useProjects } from "~/hooks/useProjects"
+import { useWorkspaces } from "~/hooks/useWorkspaces"
+import { track } from "~/utils/analytics"
 
 type ViewMode = "team" | "my-tasks"
 
@@ -23,8 +26,9 @@ export default function DashboardWrapper() {
   const [feedbackModalOpen, setFeedbackModalOpen] = useState<boolean>(false)
   const [viewMode, setViewMode] = useState<ViewMode>("team")
 
-  // User and projects
+  // User and workspaces
   const { userDoc } = useUser()
+  const { workspaces, createWorkspace, updateWorkspace, deleteWorkspace, switchWorkspace } = useWorkspaces(userDoc?.uid)
   const { projects, setActiveProject } = useProjects(userDoc?.activeWorkspaceId)
 
   // Filter controls
@@ -34,9 +38,21 @@ export default function DashboardWrapper() {
   const [taskCounts, setTaskCounts] = useState({ total: 0, filtered: 0 })
   const [availableTags, setAvailableTags] = useState<string[]>([])
 
+  // Workspace state
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null)
+  const [workspaceModalState, setWorkspaceModalState] = useState<{ type: "create" | "edit" | "delete" | null; workspace?: { id: string; name: string } }>({ type: null })
+  const [workspaceName, setWorkspaceName] = useState("")
+
   // Project state for header (lifted from DashProjects)
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null)
   const [projectModalState, setProjectModalState] = useState<{ type: "create" | "edit" | "delete" | null; project?: { id: string; name: string } }>({ type: null })
+
+  // Sync activeWorkspaceId with userDoc on mount
+  useEffect(() => {
+    if (userDoc?.activeWorkspaceId) {
+      setActiveWorkspaceId(userDoc.activeWorkspaceId)
+    }
+  }, [userDoc?.activeWorkspaceId])
 
   // Memoize callbacks to prevent infinite loops
   const handleTaskCountsChange = useCallback((counts: { total: number; filtered: number }) => {
@@ -58,25 +74,42 @@ export default function DashboardWrapper() {
 
   const handleOpenHelpModal = () => {
     setHelpModalOpen(true)
+
+    // Track help modal opened
+    track.helpModalOpened()
   }
 
   const handleOpenFeedbackModal = () => {
     setFeedbackModalOpen(true)
+
+    // Track feedback modal opened
+    track.feedbackModalOpened()
   }
 
   const handleViewModeChange = (mode: ViewMode) => {
     setViewMode(mode)
+
+    // Track view switch
+    if (activeWorkspaceId) {
+      track.viewSwitched(
+        mode === 'my-tasks' ? 'myTasks' : 'team',
+        activeWorkspaceId
+      )
+    }
   }
 
   const handleProjectChange = useCallback(async (projectId: string) => {
-    if (!userDoc?.uid) return
+    if (!userDoc?.uid || !activeWorkspaceId) return
     setActiveProjectId(projectId)
     try {
       await setActiveProject(userDoc.uid, projectId)
+
+      // Track project switch
+      track.projectSwitched(projectId, activeWorkspaceId)
     } catch (error) {
       console.error("Failed to set active project:", error)
     }
-  }, [userDoc?.uid, setActiveProject])
+  }, [userDoc?.uid, activeWorkspaceId, setActiveProject])
 
   const handleAddProject = useCallback(() => {
     setProjectModalState({ type: "create" })
@@ -90,9 +123,123 @@ export default function DashboardWrapper() {
     setProjectModalState({ type: "delete", project })
   }, [])
 
+  // Workspace handlers
+  const handleWorkspaceChange = useCallback(async (workspaceId: string) => {
+    if (!userDoc?.uid || workspaceId === activeWorkspaceId) return
+
+    try {
+      // Switch workspace in DB (updates user.activeWorkspaceId)
+      await switchWorkspace(userDoc.uid, workspaceId)
+
+      // Update local state
+      setActiveWorkspaceId(workspaceId)
+
+      // Reset project selection (will be set by DashProjects when projects load)
+      setActiveProjectId(null)
+
+      // Track workspace switch
+      track.workspaceSwitched(workspaceId)
+    } catch (error) {
+      console.error("Failed to switch workspace:", error)
+      alert("Failed to switch workspace. Please try again.")
+    }
+  }, [userDoc?.uid, activeWorkspaceId, switchWorkspace])
+
+  const handleAddWorkspace = useCallback(() => {
+    setWorkspaceName("")
+    setWorkspaceModalState({ type: "create" })
+  }, [])
+
+  const handleEditWorkspace = useCallback((workspace: { id: string; name: string }) => {
+    setWorkspaceName(workspace.name)
+    setWorkspaceModalState({ type: "edit", workspace })
+  }, [])
+
+  const handleDeleteWorkspace = useCallback((workspace: { id: string; name: string }) => {
+    setWorkspaceModalState({ type: "delete", workspace })
+  }, [])
+
+  const closeWorkspaceModal = useCallback(() => {
+    setWorkspaceModalState({ type: null })
+    setWorkspaceName("")
+  }, [])
+
+  const handleCreateWorkspace = async () => {
+    if (!workspaceName?.trim() || !userDoc?.uid) {
+      return
+    }
+
+    try {
+      const workspaceId = await createWorkspace(userDoc.uid, workspaceName.trim())
+
+      // Track workspace creation
+      track.workspaceCreated(workspaceId, workspaceName.trim())
+
+      closeWorkspaceModal()
+    } catch (error) {
+      console.error("Failed to create workspace:", error)
+      alert("Failed to create workspace. Please try again.")
+    }
+  }
+
+  const handleUpdateWorkspace = async () => {
+    if (!workspaceName?.trim() || !workspaceModalState.workspace) {
+      return
+    }
+
+    try {
+      await updateWorkspace(workspaceModalState.workspace.id, {
+        name: workspaceName.trim()
+      })
+
+      // Track workspace update
+      track.workspaceUpdated(workspaceModalState.workspace.id)
+
+      closeWorkspaceModal()
+    } catch (error) {
+      console.error("Failed to update workspace:", error)
+      alert("Failed to update workspace. Please try again.")
+    }
+  }
+
+  const handleDeleteWorkspaceConfirm = async () => {
+    if (!workspaceModalState.workspace || !userDoc?.uid) {
+      return
+    }
+
+    const workspaceId = workspaceModalState.workspace.id
+
+    try {
+      await deleteWorkspace(workspaceId)
+
+      // Track workspace deletion
+      track.workspaceDeleted(workspaceId)
+
+      // If deleting the active workspace, switch to another one
+      if (activeWorkspaceId === workspaceId) {
+        if (workspaces.length > 1) {
+          // Switch to another workspace
+          const nextWorkspace = workspaces.find((w) => w.id !== workspaceId)
+          if (nextWorkspace) {
+            await switchWorkspace(userDoc.uid, nextWorkspace.id)
+            setActiveWorkspaceId(nextWorkspace.id)
+          }
+        } else {
+          // This was the last workspace, clear activeWorkspaceId
+          setActiveWorkspaceId(null)
+        }
+      }
+
+      closeWorkspaceModal()
+    } catch (error) {
+      console.error("Failed to delete workspace:", error)
+      alert("Failed to delete workspace. Please try again.")
+    }
+  }
+
   return (
     <ToastProvider>
-      <div className="flex flex-col h-screen w-full bg-slate-50 overflow-x-auto overflow-y-hidden">
+      <div className="flex flex-col h-screen w-full bg-slate-50">
         <Modal
           open={inviteModalOpen}
           onClose={() => setInviteModalOpen(false)}
@@ -116,6 +263,115 @@ export default function DashboardWrapper() {
           onClose={() => setFeedbackModalOpen(false)}
         />
 
+        {/* Create/Edit Workspace Modal */}
+        {(workspaceModalState.type === "create" || workspaceModalState.type === "edit") && (
+          <div
+            className="fixed inset-0 z-[9999] flex items-center justify-center"
+            role="dialog"
+            aria-modal="true"
+            aria-label={workspaceModalState.type === "create" ? "Create Workspace" : "Edit Workspace"}
+          >
+            {/* Backdrop */}
+            <div
+              onClick={closeWorkspaceModal}
+              className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm animate-[fade-in_var(--motion-d2)_var(--ease-standard)_both]"
+            />
+
+            {/* Modal Panel */}
+            <div className="absolute inset-0 grid place-items-center p-4">
+              <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-[0_10px_24px_rgba(0,0,0,0.10)] animate-[scale-in_var(--motion-d3)_var(--ease-standard)_both]">
+                {/* Header */}
+                <div className="p-5 pb-4 flex items-start justify-between border-b border-slate-200">
+                  <div className="min-w-0">
+                    <h2 className="text-xl font-semibold text-slate-900">
+                      {workspaceModalState.type === "create" ? "Create Workspace" : "Edit Workspace"}
+                    </h2>
+                    <p className="text-sm text-slate-600 mt-1">
+                      {workspaceModalState.type === "create"
+                        ? "Create a new workspace to organize your teams"
+                        : "Update your workspace name"}
+                    </p>
+                  </div>
+                  <button
+                    className="grid place-items-center size-9 rounded-xl border border-slate-200 bg-white text-slate-700 shadow-sm hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-400 transition-colors duration-[120ms]"
+                    aria-label="Close"
+                    onClick={closeWorkspaceModal}
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                      <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+                    </svg>
+                  </button>
+                </div>
+
+                {/* Body */}
+                <div className="px-5 py-4">
+                  <label htmlFor="workspace-name" className="text-sm font-medium text-slate-900">
+                    Workspace Name <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="mt-2">
+                    <input
+                      id="workspace-name"
+                      type="text"
+                      value={workspaceName}
+                      onChange={(e) => setWorkspaceName(e.target.value)}
+                      placeholder="Enter workspace name"
+                      maxLength={60}
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400 transition-all duration-[120ms]"
+                      autoFocus
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && workspaceName.trim()) {
+                          workspaceModalState.type === "create"
+                            ? handleCreateWorkspace()
+                            : handleUpdateWorkspace()
+                        }
+                        if (e.key === "Escape") {
+                          closeWorkspaceModal()
+                        }
+                      }}
+                    />
+                  </div>
+                </div>
+
+                {/* Footer */}
+                <div className="p-5 pt-3 flex items-center justify-end gap-2 border-t border-slate-200">
+                  <button
+                    onClick={closeWorkspaceModal}
+                    className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-400 transition-colors duration-[120ms]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={
+                      workspaceModalState.type === "create"
+                        ? handleCreateWorkspace
+                        : handleUpdateWorkspace
+                    }
+                    disabled={!workspaceName.trim()}
+                    className={`rounded-xl px-4 py-2 text-sm font-medium shadow focus:outline-none focus:ring-2 focus:ring-offset-2 transition-all duration-[120ms] ${
+                      workspaceName.trim()
+                        ? "bg-indigo-600 text-white hover:bg-indigo-500 focus:ring-indigo-400 active:scale-[0.98]"
+                        : "bg-slate-200 text-slate-500 cursor-not-allowed"
+                    }`}
+                  >
+                    {workspaceModalState.type === "create" ? "Create Workspace" : "Save Changes"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Delete Workspace Confirmation */}
+        <ConfirmDialog
+          open={workspaceModalState.type === "delete"}
+          onClose={closeWorkspaceModal}
+          onConfirm={handleDeleteWorkspaceConfirm}
+          title="Delete workspace"
+          entityName={workspaceModalState.workspace?.name}
+          description="All projects and tasks in this workspace will be permanently deleted. This action cannot be undone."
+          confirmText="Delete"
+        />
+
         <div className="flex flex-col flex-1 min-w-[1200px] overflow-hidden">
           <DashHeader
           onInviteMemberClick={handleOpenInviteModal}
@@ -128,6 +384,12 @@ export default function DashboardWrapper() {
           totalTaskCount={taskCounts.total}
           filteredTaskCount={taskCounts.filtered}
           availableTags={availableTags}
+          activeWorkspaceId={activeWorkspaceId}
+          onWorkspaceChange={handleWorkspaceChange}
+          onAddWorkspace={handleAddWorkspace}
+          onEditWorkspace={handleEditWorkspace}
+          onDeleteWorkspace={handleDeleteWorkspace}
+          workspaces={workspaces}
           activeProjectId={activeProjectId}
           onProjectChange={handleProjectChange}
           onAddProject={handleAddProject}

@@ -16,40 +16,6 @@ type EmailNotificationPreferences = {
   onAssignedTaskUpdated: boolean
 }
 
-/* ---------- GlobalToggleSwitch Component (Distinct Design) ---------- */
-type GlobalToggleSwitchProps = {
-  checked: boolean
-  onChange: (checked: boolean) => void
-}
-
-function GlobalToggleSwitch({ checked, onChange }: GlobalToggleSwitchProps) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-8 w-14 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 ${
-        checked ? "bg-indigo-600" : "bg-slate-300"
-      }`}
-      style={{
-        transitionDuration: "var(--motion-d1)",
-        transitionTimingFunction: "var(--ease-standard)"
-      }}
-    >
-      <span
-        className={`inline-block h-[22px] w-[22px] transform rounded-full bg-white shadow-md transition-transform ${
-          checked ? "translate-x-[28px]" : "translate-x-1"
-        }`}
-        style={{
-          transitionDuration: "var(--motion-d3)",
-          transitionTimingFunction: "var(--ease-springy)"
-        }}
-      />
-    </button>
-  )
-}
-
 export default function NotificationsSection() {
   const { userDoc } = useUser()
   const { showToast } = useToast()
@@ -231,13 +197,13 @@ export default function NotificationsSection() {
 
             {/* Single unified list with dividers */}
             <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
-              {/* Global Toggle as first item */}
-              <li className="flex items-center justify-between px-3 py-3 first:rounded-t-xl">
+              {/* Global Toggle as first item - highlighted with indigo background */}
+              <li className="flex items-center justify-between px-3 py-3 first:rounded-t-xl bg-indigo-50 border-b border-indigo-100">
                 <div className="min-w-0">
-                  <label className="text-sm font-medium text-slate-900 cursor-pointer">
+                  <label className="text-sm font-medium text-indigo-900 cursor-pointer">
                     Enable all notifications
                   </label>
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-indigo-700">
                     {preferences.enabled ? "Notifications are enabled" : "All notifications are disabled"}
                   </p>
                 </div>
@@ -264,7 +230,7 @@ export default function NotificationsSection() {
                       />
                     </svg>
                   )}
-                  <GlobalToggleSwitch
+                  <ToggleSwitch
                     checked={preferences.enabled}
                     onChange={(v) => handleToggle("enabled", v)}
                   />
@@ -372,12 +338,12 @@ function ToggleSwitch({ id, checked, onChange, disabled = false }: ToggleSwitchP
       }}
     >
       <span
-        className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
+        className={`absolute left-0.5 top-1/2 -translate-y-1/2 h-5 w-5 rounded-full bg-white shadow transition-transform ${
           checked ? "translate-x-4" : "translate-x-0"
         }`}
         style={{
           transitionDuration: "var(--motion-d3)",
-          transitionTimingFunction: "var(--ease-standard)"
+          transitionTimingFunction: "var(--ease-springy)"
         }}
       />
     </button>

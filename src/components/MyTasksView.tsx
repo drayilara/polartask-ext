@@ -16,6 +16,7 @@ import {
   detectAssigneeChanges,
   detectTaskChanges
 } from "~/utils/taskNotifications"
+import { track } from "~/utils/analytics"
 import { updateTask as updateTaskDb, createTask as createTaskDb } from "~/utils/db"
 import { db } from "~/utils/firebase"
 
@@ -73,9 +74,12 @@ export default function MyTasksView({
   onAvailableTagsChange
 }: MyTasksViewProps) {
   const { userDoc } = useUser()
+  const [showCompleted, setShowCompleted] = useState(false)
+
   const { tasksByDate, loading, error } = useMyTasks(
     userDoc?.activeWorkspaceId,
-    userDoc?.uid
+    userDoc?.uid,
+    showCompleted
   )
   const { projects } = useProjects(userDoc?.activeWorkspaceId)
 
@@ -112,7 +116,7 @@ export default function MyTasksView({
     // Group back into date sections
     const grouped = {
       overdue: filtered.filter(t => {
-        if (!t.endDate || t.status === "done") return false
+        if (!t.endDate) return false
         const dueDate = t.endDate.toDate ? t.endDate.toDate() : new Date(t.endDate)
         const today = new Date()
         today.setHours(0, 0, 0, 0)
@@ -120,7 +124,7 @@ export default function MyTasksView({
         return dueDate < today
       }),
       today: filtered.filter(t => {
-        if (!t.endDate || t.status === "done") return false
+        if (!t.endDate) return false
         const dueDate = t.endDate.toDate ? t.endDate.toDate() : new Date(t.endDate)
         const today = new Date()
         today.setHours(0, 0, 0, 0)
@@ -128,7 +132,7 @@ export default function MyTasksView({
         return dueDate.getTime() === today.getTime()
       }),
       upcoming: filtered.filter(t => {
-        if (!t.endDate || t.status === "done") return false
+        if (!t.endDate) return false
         const dueDate = t.endDate.toDate ? t.endDate.toDate() : new Date(t.endDate)
         const today = new Date()
         today.setHours(0, 0, 0, 0)
@@ -138,7 +142,7 @@ export default function MyTasksView({
         return dueDate > today && dueDate <= sevenDaysFromNow
       }),
       later: filtered.filter(t => {
-        if (!t.endDate || t.status === "done") return false
+        if (!t.endDate) return false
         const dueDate = t.endDate.toDate ? t.endDate.toDate() : new Date(t.endDate)
         const today = new Date()
         today.setHours(0, 0, 0, 0)
@@ -147,7 +151,7 @@ export default function MyTasksView({
         dueDate.setHours(0, 0, 0, 0)
         return dueDate > sevenDaysFromNow
       }),
-      noDate: filtered.filter(t => !t.endDate && t.status !== "done")
+      noDate: filtered.filter(t => !t.endDate)
     }
 
     const sectionCounts = {
@@ -237,7 +241,7 @@ export default function MyTasksView({
       : [userDoc.uid, ...data.assignees]
 
     // Call createTaskDb directly with the projectId from the form
-    await createTaskDb(db, {
+    const taskId = await createTaskDb(db, {
       workspaceId: userDoc.activeWorkspaceId,
       projectId: data.projectId,
       userId: userDoc.uid,
@@ -254,6 +258,23 @@ export default function MyTasksView({
       subtasks: data.subtasks,
       links: data.links,
       mailAttachments: data.mailAttachments
+    })
+
+    // Track task creation
+    track.taskCreated({
+      taskId: taskId || 'unknown',
+      workspaceId: userDoc.activeWorkspaceId,
+      projectId: data.projectId,
+      status: data.status,
+      priority: data.priority,
+      hasAssignees: assignees.length > 0,
+      assigneeCount: assignees.length,
+      hasSubtasks: data.subtasks.length > 0,
+      hasTags: data.tags.length > 0,
+      hasDueDate: !!data.endDate,
+      fromView: 'myTasks',
+      creatorIsAssignee: true, // Always true in My Tasks view
+      hasMultipleAssignees: assignees.length > 1
     })
 
     // Send assignment notifications (exclude self-assignment notification)
@@ -383,6 +404,16 @@ export default function MyTasksView({
     )
     const hasNonAssigneeChanges = taskChanges.some((change) => change.field !== "assignees")
 
+    // Track task update
+    if (taskChanges.length > 0) {
+      track.taskUpdated({
+        taskId,
+        workspaceId: userDoc.activeWorkspaceId,
+        projectId: selectedTask.projectId,
+        fieldsChanged: taskChanges.map(c => c.field)
+      })
+    }
+
     if (taskChanges.length > 0 && hasNonAssigneeChanges && (!isCompletingTask || hasNonCompletionChanges)) {
       const assigneesToNotify = data.assignees !== undefined ? data.assignees : selectedTask.assignees || []
 
@@ -405,9 +436,16 @@ export default function MyTasksView({
   }
 
   const handleConfirmDelete = async () => {
-    if (!taskToDelete) return
+    if (!taskToDelete || !userDoc?.activeWorkspaceId) return
 
     try {
+      // Track task deletion
+      track.taskDeleted({
+        taskId: taskToDelete.id,
+        workspaceId: userDoc.activeWorkspaceId,
+        projectId: taskToDelete.projectId
+      })
+
       await deleteTaskFn(taskToDelete.id)
       setDeleteModalOpen(false)
       setTaskToDelete(null)
@@ -423,15 +461,36 @@ export default function MyTasksView({
       return
     }
 
+    const oldStatus = task.status
     const newStatus: TaskStatus = task.status === "done" ? "in_progress" : "done"
-    const isCompletingTask = newStatus === "done"
+    const isCompletingTask = newStatus === "done" && oldStatus !== "done"
 
     try {
       await updateTaskDb(db, task.workspaceId, task.projectId, task.id, {
         status: newStatus
       })
 
+      // Track status change
+      track.taskStatusChanged({
+        taskId: task.id,
+        workspaceId: userDoc.activeWorkspaceId,
+        projectId: task.projectId,
+        fromStatus: oldStatus,
+        toStatus: newStatus,
+        viaMethod: 'toggle'
+      })
+
+      // Track task completion (only when moving from not-done to done)
       if (isCompletingTask) {
+        const timeToCompleteMs = Date.now() - task.createdAt.toMillis()
+        track.taskCompleted({
+          taskId: task.id,
+          workspaceId: userDoc.activeWorkspaceId,
+          projectId: task.projectId,
+          timeToCompleteMs,
+          fromView: 'myTasks'
+        })
+
         const userName = userDoc.displayName || userDoc.email || "Someone"
 
         sendTaskCompletionNotifications({
@@ -614,6 +673,39 @@ export default function MyTasksView({
             </button>
           </div>
 
+          {/* Show Completed Toggle */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+            <div className="flex items-center justify-between">
+              <label htmlFor="show-completed" className="text-sm font-medium text-slate-700 cursor-pointer">
+                Show completed
+              </label>
+              <button
+                id="show-completed"
+                type="button"
+                role="switch"
+                aria-checked={showCompleted}
+                onClick={() => setShowCompleted(!showCompleted)}
+                className={`relative inline-flex h-6 w-10 items-center rounded-full border transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-400 ${
+                  showCompleted ? "bg-indigo-600 border-indigo-600" : "bg-slate-200 border-slate-300"
+                }`}
+                style={{
+                  transitionDuration: "var(--motion-d1)",
+                  transitionTimingFunction: "var(--ease-standard)"
+                }}
+              >
+                <span
+                  className={`absolute left-0.5 top-1/2 -translate-y-1/2 h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                    showCompleted ? "translate-x-4" : "translate-x-0"
+                  }`}
+                  style={{
+                    transitionDuration: "var(--motion-d3)",
+                    transitionTimingFunction: "var(--ease-springy)"
+                  }}
+                />
+              </button>
+            </div>
+          </div>
+
           {/* Project Filter */}
           <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
             <label className="text-xs font-medium text-slate-700 mb-1.5 block">Project</label>
@@ -637,10 +729,12 @@ export default function MyTasksView({
                 <span>Open</span>
                 <span>{summaryStats.open}</span>
               </li>
-              <li className="flex justify-between">
-                <span>Done</span>
-                <span>{summaryStats.done}</span>
-              </li>
+              {showCompleted && (
+                <li className="flex justify-between">
+                  <span>Done</span>
+                  <span>{summaryStats.done}</span>
+                </li>
+              )}
             </ul>
           </section>
           </div>

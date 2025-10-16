@@ -8,6 +8,7 @@ import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
 import { usePendingInvites } from "~/hooks/usePendingInvites"
 import { useToast } from "~/hooks/useToast"
 import { removeMemberFromWorkspace, updateMemberRole } from "~/utils/db"
+import { track } from "~/utils/analytics"
 
 /* ---------- Custom Select Component ---------- */
 type SelectProps = {
@@ -122,6 +123,10 @@ export default function WorkspaceSection() {
 
     try {
       await updateMemberRole(db, userDoc.activeWorkspaceId, userId, newRole)
+
+      // Track role change
+      track.memberRoleChanged(newRole, userDoc.activeWorkspaceId)
+
       showToast({
         type: "success",
         message: `Role changed to ${newRole.charAt(0).toUpperCase() + newRole.slice(1)}`
@@ -200,6 +205,10 @@ export default function WorkspaceSection() {
         removingMember.userId,
         removingMember.transferTo
       )
+
+      // Track member removal
+      track.memberRemoved(userDoc.activeWorkspaceId)
+
       showToast({ type: "success", message: `${memberName} has been removed` })
       setRemovingMember(null)
     } catch (error) {
@@ -211,6 +220,12 @@ export default function WorkspaceSection() {
   const handleCancelInvite = async (inviteId: string, email: string) => {
     try {
       await deleteDoc(doc(db, "invites", inviteId))
+
+      // Track invite cancellation
+      if (userDoc?.activeWorkspaceId) {
+        track.inviteCanceled(inviteId, userDoc.activeWorkspaceId)
+      }
+
       showToast({ type: "success", message: `Invite to ${email} cancelled` })
       setCancelingInvite(null)
     } catch (error) {

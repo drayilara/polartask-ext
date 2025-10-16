@@ -3,6 +3,7 @@ import { useState, useEffect, useRef } from "react"
 import { submitSupportRequest, getCategoryLabel, type SupportCategory } from "~/utils/feedbackSupport"
 import { useUser } from "~/hooks/useUser"
 import { useToast } from "~/hooks/useToast"
+import { track } from "~/utils/analytics"
 
 type GetHelpModalProps = {
   open: boolean
@@ -21,7 +22,9 @@ export default function GetHelpModal({ open, onClose }: GetHelpModalProps) {
   const { userDoc } = useUser()
   const { showToast } = useToast()
 
+  const isAuthenticated = !!userDoc?.uid
   const [category, setCategory] = useState<SupportCategory>("general_question")
+  const [email, setEmail] = useState("")
   const [message, setMessage] = useState("")
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -29,7 +32,16 @@ export default function GetHelpModal({ open, onClose }: GetHelpModalProps) {
 
   const maxLength = 1000
   const minLength = 10
-  const canSubmit = !isSubmitting && message.trim().length >= minLength
+
+  // Validate email format
+  const isValidEmail = (email: string) => {
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+    return emailRegex.test(email)
+  }
+
+  const canSubmit = !isSubmitting &&
+    message.trim().length >= minLength &&
+    (isAuthenticated || (email.trim() && isValidEmail(email.trim())))
 
   // Focus textarea on mount
   useEffect(() => {
@@ -67,17 +79,31 @@ export default function GetHelpModal({ open, onClose }: GetHelpModalProps) {
       return
     }
 
+    if (!isAuthenticated && !isValidEmail(email.trim())) {
+      setError("Please provide a valid email address")
+      return
+    }
+
     setIsSubmitting(true)
     try {
-      const result = await submitSupportRequest(category, message, userDoc)
+      const result = await submitSupportRequest(
+        category,
+        message,
+        userDoc,
+        isAuthenticated ? undefined : email.trim()
+      )
 
       if (result.success) {
+        // Track support request sent
+        track.supportRequestSent(category, userDoc?.activeWorkspaceId)
+
         showToast({
           type: "success",
           message: "Your support request has been sent. We'll get back to you soon!",
           duration: 5000,
         })
         setMessage("")
+        setEmail("")
         setCategory("general_question")
         onClose()
       } else {
@@ -93,6 +119,7 @@ export default function GetHelpModal({ open, onClose }: GetHelpModalProps) {
   const handleClose = () => {
     if (!isSubmitting) {
       setMessage("")
+      setEmail("")
       setCategory("general_question")
       setError(null)
       onClose()
@@ -169,6 +196,32 @@ export default function GetHelpModal({ open, onClose }: GetHelpModalProps) {
               </div>
             </div>
 
+            {/* Email field (only for anonymous users) */}
+            {!isAuthenticated && (
+              <div>
+                <label htmlFor="help-email" className="text-sm font-medium text-slate-900">
+                  Your email <span className="text-rose-500">*</span>
+                </label>
+                <div className="mt-2">
+                  <input
+                    id="help-email"
+                    type="email"
+                    value={email}
+                    onChange={(e) => {
+                      setEmail(e.target.value)
+                      setError(null)
+                    }}
+                    placeholder="your.email@example.com"
+                    disabled={isSubmitting}
+                    className="w-full rounded-2xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 shadow-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-400 transition-all duration-[120ms] disabled:opacity-50 disabled:cursor-not-allowed"
+                  />
+                  <p className="mt-1.5 text-xs text-slate-500">
+                    We'll use this to respond to your request
+                  </p>
+                </div>
+              </div>
+            )}
+
             {/* Message */}
             <div>
               <label htmlFor="help-message" className="text-sm font-medium text-slate-900">
@@ -186,7 +239,11 @@ export default function GetHelpModal({ open, onClose }: GetHelpModalProps) {
                   className="w-full min-h-[150px] rounded-2xl border border-slate-300 bg-white p-3 text-[15px] text-slate-900 placeholder:text-slate-400 shadow-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-400 resize-none transition-all duration-[120ms] disabled:opacity-50 disabled:cursor-not-allowed"
                 />
                 <div className="mt-2 flex items-center justify-between text-xs text-slate-500">
-                  <p>This will be sent to our support team along with your account information</p>
+                  <p>
+                    {isAuthenticated
+                      ? "This will be sent to our support team along with your account information"
+                      : "We'll respond via email"}
+                  </p>
                   <span className={message.length >= maxLength ? "text-rose-600" : ""}>
                     {message.length}/{maxLength}
                   </span>
