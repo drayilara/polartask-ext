@@ -1,254 +1,6 @@
-import { inviteEmailHtml } from "~/utils/inviteEmailHtml"
-import { taskAssignmentEmailHtml, taskCompletionEmailHtml, taskUpdateEmailHtml } from "~/utils/taskAssignmentEmailHtml"
-import { sendMail, sendBatchMail } from "~/utils/sendMail"
 import { checkDueSoonTasks, checkOverdueTasks } from "~/utils/dueDateChecker"
 
-/**
- * Format Slack message with blocks for better readability
- */
-function formatSlackMessage(type: "support" | "feedback", data: any): any {
-  const isAnonymous = data.metadata.user.uid === "anonymous"
-  const userDisplay = isAnonymous
-    ? `Anonymous User${data.metadata.user.email ? ` (${data.metadata.user.email})` : " (from auth screen)"}`
-    : `${data.metadata.user.displayName || "Unknown"} (${data.metadata.user.email || "No email"})`
-
-  if (type === "support") {
-    const categoryLabels: Record<string, string> = {
-      bug_report: "🐛 Bug Report",
-      feature_request: "✨ Feature Request",
-      general_question: "❓ General Question",
-      account_issue: "👤 Account Issue",
-      technical_support: "🔧 Technical Support",
-    }
-
-    const categoryLabel = categoryLabels[data.category] || data.category
-
-    const blocks: any[] = [
-      {
-        type: "header",
-        text: {
-          type: "plain_text",
-          text: `New Support Request: ${categoryLabel}`,
-        },
-      },
-      {
-        type: "section",
-        text: {
-          type: "mrkdwn",
-          text: `*User:* ${userDisplay}`,
-        },
-      },
-      {
-        type: "section",
-        text: {
-          type: "mrkdwn",
-          text: `*Message:*\n${data.message}`,
-        },
-      },
-    ]
-
-    // Add workspace info if not anonymous
-    if (!isAnonymous && data.metadata.workspace.name) {
-      blocks.push({
-        type: "section",
-        fields: [
-          {
-            type: "mrkdwn",
-            text: `*Workspace:*\n${data.metadata.workspace.name}`,
-          },
-          {
-            type: "mrkdwn",
-            text: `*Role:*\n${data.metadata.workspace.role || "N/A"}`,
-          },
-        ],
-      })
-      blocks.push({
-        type: "section",
-        text: {
-          type: "mrkdwn",
-          text: `*Workspace ID:* ${data.metadata.workspace.id || "N/A"}`,
-        },
-      })
-    }
-
-    // Technical details
-    blocks.push({
-      type: "section",
-      fields: [
-        {
-          type: "mrkdwn",
-          text: `*Extension Version:*\n${data.metadata.extension.version}`,
-        },
-        {
-          type: "mrkdwn",
-          text: `*Platform:*\n${data.metadata.system.platform}`,
-        },
-      ],
-    })
-
-    blocks.push({
-      type: "section",
-      fields: [
-        {
-          type: "mrkdwn",
-          text: `*Browser:*\n${data.metadata.browser.language}`,
-        },
-        {
-          type: "mrkdwn",
-          text: `*Screen:*\n${data.metadata.browser.screenResolution}`,
-        },
-      ],
-    })
-
-    blocks.push({
-      type: "section",
-      fields: [
-        {
-          type: "mrkdwn",
-          text: `*Timezone:*\n${data.metadata.system.timezone}`,
-        },
-        {
-          type: "mrkdwn",
-          text: `*URL:*\n${data.metadata.context.currentURL.substring(0, 50)}${data.metadata.context.currentURL.length > 50 ? '...' : ''}`,
-        },
-      ],
-    })
-
-    // User agent (truncated)
-    blocks.push({
-      type: "section",
-      text: {
-        type: "mrkdwn",
-        text: `*User Agent:*\n\`${data.metadata.browser.userAgent.substring(0, 100)}${data.metadata.browser.userAgent.length > 100 ? '...' : ''}\``,
-      },
-    })
-
-    blocks.push({
-      type: "context",
-      elements: [
-        {
-          type: "mrkdwn",
-          text: `Request ID: ${data.requestId} | User ID: ${data.metadata.user.uid}`,
-        },
-      ],
-    })
-
-    return { blocks }
-  } else {
-    // Feedback
-    const blocks: any[] = [
-      {
-        type: "header",
-        text: {
-          type: "plain_text",
-          text: "💬 New Feedback",
-        },
-      },
-      {
-        type: "section",
-        text: {
-          type: "mrkdwn",
-          text: `*User:* ${userDisplay}`,
-        },
-      },
-      {
-        type: "section",
-        text: {
-          type: "mrkdwn",
-          text: `*Feedback:*\n${data.message}`,
-        },
-      },
-    ]
-
-    // Add workspace info if not anonymous
-    if (!isAnonymous && data.metadata.workspace.name) {
-      blocks.push({
-        type: "section",
-        fields: [
-          {
-            type: "mrkdwn",
-            text: `*Workspace:*\n${data.metadata.workspace.name}`,
-          },
-          {
-            type: "mrkdwn",
-            text: `*Role:*\n${data.metadata.workspace.role || "N/A"}`,
-          },
-        ],
-      })
-      blocks.push({
-        type: "section",
-        text: {
-          type: "mrkdwn",
-          text: `*Workspace ID:* ${data.metadata.workspace.id || "N/A"}`,
-        },
-      })
-    }
-
-    // Technical details
-    blocks.push({
-      type: "section",
-      fields: [
-        {
-          type: "mrkdwn",
-          text: `*Extension Version:*\n${data.metadata.extension.version}`,
-        },
-        {
-          type: "mrkdwn",
-          text: `*Platform:*\n${data.metadata.system.platform}`,
-        },
-      ],
-    })
-
-    blocks.push({
-      type: "section",
-      fields: [
-        {
-          type: "mrkdwn",
-          text: `*Browser:*\n${data.metadata.browser.language}`,
-        },
-        {
-          type: "mrkdwn",
-          text: `*Screen:*\n${data.metadata.browser.screenResolution}`,
-        },
-      ],
-    })
-
-    blocks.push({
-      type: "section",
-      fields: [
-        {
-          type: "mrkdwn",
-          text: `*Timezone:*\n${data.metadata.system.timezone}`,
-        },
-        {
-          type: "mrkdwn",
-          text: `*URL:*\n${data.metadata.context.currentURL.substring(0, 50)}${data.metadata.context.currentURL.length > 50 ? '...' : ''}`,
-        },
-      ],
-    })
-
-    // User agent (truncated)
-    blocks.push({
-      type: "section",
-      text: {
-        type: "mrkdwn",
-        text: `*User Agent:*\n\`${data.metadata.browser.userAgent.substring(0, 100)}${data.metadata.browser.userAgent.length > 100 ? '...' : ''}\``,
-      },
-    })
-
-    blocks.push({
-      type: "context",
-      elements: [
-        {
-          type: "mrkdwn",
-          text: `Feedback ID: ${data.feedbackId} | User ID: ${data.metadata.user.uid}`,
-        },
-      ],
-    })
-
-    return { blocks }
-  }
-}
+const API_BASE_URL = process.env.PLASMO_PUBLIC_API_BASE_URL
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   switch (msg?.type) {
@@ -299,18 +51,22 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
       ;(async () => {
         try {
-          const { inviteId, workspaceId, workspaceName, inviterName, inviterEmail, email } = msg.payload
+          const response = await fetch(`${API_BASE_URL}/api/emails/send-invite`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(msg.payload)
+          })
 
-          const subject = `You've been invited to PolarTask ${workspaceName ? ` – ${workspaceName}` : ""}`
-          const url = `https://mail.google.com/mail/u/#polartask?inviteId=${inviteId}&workspaceId=${workspaceId}`
-          const html = inviteEmailHtml({ inviterName, inviterEmail, workspaceName, url })
+          const data = await response.json()
 
-          console.log("[BG] About to send email:", { to: email, subject })
+          if (!response.ok) {
+            console.error("[BG] API error:", data)
+            sendResponse({ ok: false, error: data?.error || 'Failed to send email' })
+            return
+          }
 
-          const data = await sendMail({ to: email, subject, html })
-
-          console.log("[BG] Resend success:", data)
-          sendResponse({ ok: true, emailId: data?.id ?? null })
+          console.log("[BG] Email sent successfully:", data)
+          sendResponse(data)
         } catch (e: any) {
           console.error("[BG] SEND_EMAIL failed:", e?.message || e)
           sendResponse({ ok: false, error: e?.message || "Failed to send" })
@@ -323,43 +79,22 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
       ;(async () => {
         try {
-          const { invites } = msg.payload
+          const response = await fetch(`${API_BASE_URL}/api/emails/send-batch-invite`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(msg.payload)
+          })
 
-          if (!invites || invites.length === 0) {
-            sendResponse({ ok: false, error: "No invites provided" })
+          const data = await response.json()
+
+          if (!response.ok) {
+            console.error("[BG] API error:", data)
+            sendResponse({ ok: false, error: data?.error || 'Failed to send batch email' })
             return
           }
 
-          console.log(`[BG] Sending batch of ${invites.length} invites`)
-
-          // Prepare batch emails
-          const emails = invites.map((invite: any) => {
-            const subject = `You've been invited to PolarTask ${invite.workspaceName ? ` – ${invite.workspaceName}` : ""}`
-            const url = `https://mail.google.com/mail/u/#polartask?inviteId=${invite.inviteId}&workspaceId=${invite.workspaceId}`
-            const html = inviteEmailHtml({
-              inviterName: invite.inviterName,
-              inviterEmail: invite.inviterEmail,
-              workspaceName: invite.workspaceName,
-              url,
-            })
-
-            return {
-              to: invite.email,
-              subject,
-              html,
-            }
-          })
-
-          const result = await sendBatchMail(emails)
-
-          console.log("[BG] Batch send success:", result)
-          sendResponse({
-            ok: true,
-            data: result.data,
-            errors: result.errors,
-            sent: result.data?.length ?? 0,
-            failed: result.errors?.length ?? 0,
-          })
+          console.log("[BG] Batch email sent successfully:", data)
+          sendResponse(data)
         } catch (e: any) {
           console.error("[BG] SEND_BATCH_EMAIL failed:", e?.message || e)
           sendResponse({ ok: false, error: e?.message || "Failed to send batch" })
@@ -372,28 +107,22 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
       ;(async () => {
         try {
-          const { recipientEmail, assignerName, taskTitle, taskDescription, priority, dueDate, notificationType } = msg.payload
-
-          const isAssigned = notificationType === "assigned"
-          const subject = isAssigned
-            ? `You've been assigned to "${taskTitle}"`
-            : `You've been removed from "${taskTitle}"`
-
-          const html = taskAssignmentEmailHtml({
-            assignerName,
-            taskTitle,
-            taskDescription,
-            priority,
-            dueDate,
-            notificationType,
+          const response = await fetch(`${API_BASE_URL}/api/emails/send-task-notification`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(msg.payload)
           })
 
-          console.log("[BG] About to send task notification:", { to: recipientEmail, subject, notificationType })
+          const data = await response.json()
 
-          const data = await sendMail({ to: recipientEmail, subject, html })
+          if (!response.ok) {
+            console.error("[BG] API error:", data)
+            sendResponse({ ok: false, error: data?.error || 'Failed to send task notification' })
+            return
+          }
 
           console.log("[BG] Task notification sent successfully:", data)
-          sendResponse({ ok: true, emailId: data?.id ?? null })
+          sendResponse(data)
         } catch (e: any) {
           console.error("[BG] SEND_TASK_NOTIFICATION failed:", e?.message || e)
           sendResponse({ ok: false, error: e?.message || "Failed to send task notification" })
@@ -406,24 +135,22 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
       ;(async () => {
         try {
-          const { recipientEmail, completerName, taskTitle, taskDescription, priority, recipientType } = msg.payload
-
-          const subject = `Task completed: "${taskTitle}"`
-
-          const html = taskCompletionEmailHtml({
-            completerName,
-            taskTitle,
-            taskDescription,
-            priority,
-            recipientType,
+          const response = await fetch(`${API_BASE_URL}/api/emails/send-task-completion`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(msg.payload)
           })
 
-          console.log("[BG] About to send completion notification:", { to: recipientEmail, subject, recipientType })
+          const data = await response.json()
 
-          const data = await sendMail({ to: recipientEmail, subject, html })
+          if (!response.ok) {
+            console.error("[BG] API error:", data)
+            sendResponse({ ok: false, error: data?.error || 'Failed to send completion notification' })
+            return
+          }
 
           console.log("[BG] Completion notification sent successfully:", data)
-          sendResponse({ ok: true, emailId: data?.id ?? null })
+          sendResponse(data)
         } catch (e: any) {
           console.error("[BG] SEND_TASK_COMPLETION_NOTIFICATION failed:", e?.message || e)
           sendResponse({ ok: false, error: e?.message || "Failed to send completion notification" })
@@ -436,22 +163,22 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
       ;(async () => {
         try {
-          const { recipientEmail, updaterName, taskTitle, changes } = msg.payload
-
-          const subject = `Task updated: "${taskTitle}"`
-
-          const html = taskUpdateEmailHtml({
-            updaterName,
-            taskTitle,
-            changes,
+          const response = await fetch(`${API_BASE_URL}/api/emails/send-task-update`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(msg.payload)
           })
 
-          console.log("[BG] About to send update notification:", { to: recipientEmail, subject, changesCount: changes.length })
+          const data = await response.json()
 
-          const data = await sendMail({ to: recipientEmail, subject, html })
+          if (!response.ok) {
+            console.error("[BG] API error:", data)
+            sendResponse({ ok: false, error: data?.error || 'Failed to send update notification' })
+            return
+          }
 
           console.log("[BG] Update notification sent successfully:", data)
-          sendResponse({ ok: true, emailId: data?.id ?? null })
+          sendResponse(data)
         } catch (e: any) {
           console.error("[BG] SEND_TASK_UPDATE_NOTIFICATION failed:", e?.message || e)
           sendResponse({ ok: false, error: e?.message || "Failed to send update notification" })
@@ -464,40 +191,22 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
       ;(async () => {
         try {
-          const { type, data } = msg.payload
+          const response = await fetch(`${API_BASE_URL}/api/slack/send-notification`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(msg.payload)
+          })
 
-          // Get webhook URL from environment
-          const webhookUrl = type === "support"
-            ? process.env.PLASMO_PUBLIC_SLACK_SUPPORT_URL
-            : process.env.PLASMO_PUBLIC_SLACK_FEEDBACK_URL
+          const data = await response.json()
 
-          if (!webhookUrl) {
-            console.error("[BG] Slack webhook URL not configured for type:", type)
-            sendResponse({ ok: false, error: "Slack webhook not configured" })
+          if (!response.ok) {
+            console.error("[BG] API error:", data)
+            sendResponse({ ok: false, error: data?.error || 'Failed to send Slack notification' })
             return
           }
 
-          // Format Slack message
-          const slackMessage = formatSlackMessage(type, data)
-
-          console.log("[BG] Sending to Slack:", { type, webhookUrl: webhookUrl.substring(0, 30) + "..." })
-
-          const response = await fetch(webhookUrl, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify(slackMessage),
-          })
-
-          if (!response.ok) {
-            const text = await response.text().catch(() => "")
-            console.error("[BG] Slack webhook failed:", { status: response.status, text })
-            throw new Error(`Slack webhook failed: ${response.status}`)
-          }
-
-          console.log("[BG] Slack notification sent successfully")
-          sendResponse({ ok: true })
+          console.log("[BG] Slack notification sent successfully:", data)
+          sendResponse(data)
         } catch (e: any) {
           console.error("[BG] SEND_SLACK_NOTIFICATION failed:", e?.message || e)
           sendResponse({ ok: false, error: e?.message || "Failed to send Slack notification" })

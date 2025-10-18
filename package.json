@@ -53,7 +53,9 @@
       "https://app.posthog.com/*",
       "https://*.posthog.com/*",
       "https://eu.i.posthog.com/*",
-      "https://eu-assets.i.posthog.com/*"
+      "https://eu-assets.i.posthog.com/*",
+      "http://localhost/*",
+      "https://polartask.cc/*"
     ],
     "background": {
       "service_worker": "background.js"
