@@ -1,8 +1,8 @@
 {
-  "name": "polartask-ext",
-  "displayName": "Polartask ext",
-  "version": "0.0.1",
-  "description": "A task manager for google workspace teams",
+  "name": "PolarTask",
+  "displayName": "PolarTask",
+  "version": "1.1.0",
+  "description": "Turn Gmail into your team's workspace.",
   "author": "Sodiq Ayilara <sodiq@polartask.cc>",
   "scripts": {
     "dev": "plasmo dev",
@@ -13,13 +13,10 @@
     "@headlessui/react": "^2.2.9",
     "@heroicons/react": "^2.2.0",
     "firebase": "^12.3.0",
-    "framer-motion": "^12.23.22",
-    "lucide-react": "^0.545.0",
+    "lucide-react": "^0.546.0",
     "plasmo": "0.90.5",
-    "posthog-js": "^1.275.2",
     "react": "18.2.0",
-    "react-dom": "18.2.0",
-    "resend": "^6.1.2"
+    "react-dom": "18.2.0"
   },
   "devDependencies": {
     "@ianvs/prettier-plugin-sort-imports": "4.1.1",
@@ -28,20 +25,22 @@
     "@types/react": "18.2.48",
     "@types/react-dom": "18.2.18",
     "autoprefixer": "^10.4.21",
+    "path-browserify": "^1.0.1",
     "postcss": "^8.5.6",
     "prettier": "3.2.4",
     "tailwindcss": "^3.4.17",
     "typescript": "5.3.3"
   },
   "manifest": {
-    "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0VJUKqWVbhFOwTpaAKZMDHlJK/oUOw8D4w3VAXjFNSdLe3IQKkR6mFkilbCi6BVbfTPVFsbGzcQEAu/lTz6j7IN7QKLFxByLAptv8O19of7VcHVuy25K6ZvIwsCIY4ElIOTO8EyJ/oOknS5AHn2vcjxaFRIx5ezbwXwN9tC/A5TRpi1+lPhTZOEQ/KssKADIAKqd6aqcrrzylLxV48MWYgiZkzppMu2g1w+v4TKETTM0oic7yKOKoRfA1mHj6r7q1slNuUj1rgk7LYMe/DeNHIBSc+LIenMM6zcU3mRkF0rCaG3nXkEgQII0qoUC4Mg259R7dOFsxX2y1jlisMyAywIDAQAB",
+    "key": "$CRX_PUBLIC_KEY",
     "action": {
       "default_title": "PolarTask"
     },
     "permissions": [
       "storage",
       "identity",
-      "alarms"
+      "alarms",
+      "tabs"
     ],
     "host_permissions": [
       "https://*.googleapis.com/*",
@@ -49,11 +48,6 @@
       "https://mail.google.com/*",
       "https://accounts.google.com/*",
       "https://api.resend.com/*",
-      "https://hooks.slack.com/*",
-      "https://app.posthog.com/*",
-      "https://*.posthog.com/*",
-      "https://eu.i.posthog.com/*",
-      "https://eu-assets.i.posthog.com/*",
       "http://localhost/*",
       "https://polartask.cc/*"
     ],
@@ -69,8 +63,13 @@
     },
     "web_accessible_resources": [
       {
-        "resources": ["zap-slate.svg", "zap-indigo.svg"],
-        "matches": ["https://mail.google.com/*"]
+        "resources": [
+          "zap-slate.svg",
+          "zap-indigo.svg"
+        ],
+        "matches": [
+          "https://mail.google.com/*"
+        ]
       }
     ]
   }

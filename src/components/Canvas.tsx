@@ -8,6 +8,12 @@ import DashboardWrapper from "./Dashboard"
 import {useUser} from "~/hooks/useUser"
 import { initAnalytics, identifyUser, setUserProperties, track, resetAnalytics } from "~/utils/analytics"
 import { PortalProvider } from "~/context/PortalContext"
+import JoinWorkspaceModal from "./JoinWorkspaceModal"
+import EmailMismatchModal from "./EmailMismatchModal"
+import { readPolarParamsFromLocation } from "~/utils/readPolarUrl"
+import { setActiveWorkspaceForUser } from "~/utils/db"
+import { db } from "~/utils/firebase"
+import { useToast } from "~/hooks/useToast"
 
 type Props = { canvasRef: React.RefObject<HTMLDivElement> }
 
@@ -32,11 +38,22 @@ export default function Canvas({ canvasRef }: Props) {
   } = useAuth()
 
   const {userDoc} = useUser()
+  const { showToast } = useToast()
 
   console.log("userDoc: ", userDoc)
 
   const failure = inviteFailures[0] || null
   const [mismatchNotice, setMismatchNotice] = useState<MismatchNotice | null>(null)
+
+  // Invite modal state
+  const [joinModalOpen, setJoinModalOpen] = useState(false)
+  const [mismatchModalOpen, setMismatchModalOpen] = useState(false)
+  const [inviteParams, setInviteParams] = useState<{
+    inviteId: string | null
+    workspaceId: string | null
+    email: string | null
+    workspaceName: string | null
+  }>({ inviteId: null, workspaceId: null, email: null, workspaceName: null })
 
   // Initialize analytics when component mounts
   useEffect(() => {
@@ -184,6 +201,42 @@ export default function Canvas({ canvasRef }: Props) {
     }
   }, [user, failure, softLogOut])
 
+  // Check for invite params when user is authenticated
+  useEffect(() => {
+    if (user && !failure) {
+      const params = readPolarParamsFromLocation()
+
+      if (params.inviteId && params.workspaceId && params.email && params.workspaceName) {
+        setInviteParams(params)
+
+        // Check if current user's email matches invite email
+        if (user.email?.toLowerCase() === params.email.toLowerCase()) {
+          setJoinModalOpen(true)
+        } else {
+          setMismatchModalOpen(true)
+        }
+      }
+    }
+  }, [user, failure])
+
+  const handleJoinSuccess = async (workspaceId: string) => {
+    try {
+      await setActiveWorkspaceForUser(db, user!.uid, workspaceId, { alsoDefaultIfMissing: true })
+      showToast("Successfully joined workspace!", "success")
+
+      // Force reload to show new workspace
+      window.location.reload()
+    } catch (err) {
+      console.error("Failed to switch workspace:", err)
+      showToast("Failed to switch to workspace", "error")
+    }
+  }
+
+  const handleJoinError = (error: { code: string; message: string }) => {
+    console.error("Join error:", error)
+    showToast(error.message || "Failed to join workspace", "error")
+  }
+
   const handleSignIn = () => {
     setMismatchNotice(null)
     signIn()
@@ -258,6 +311,34 @@ export default function Canvas({ canvasRef }: Props) {
           )}
         </div>
       </div>
+
+      {/* Invite modals for authenticated users */}
+      {user && inviteParams.inviteId && inviteParams.workspaceId && inviteParams.email && inviteParams.workspaceName && (
+        <>
+          <JoinWorkspaceModal
+            open={joinModalOpen}
+            onClose={() => setJoinModalOpen(false)}
+            workspaceName={inviteParams.workspaceName}
+            inviteId={inviteParams.inviteId}
+            workspaceId={inviteParams.workspaceId}
+            userEmail={user.email || ""}
+            user={user}
+            onSuccess={handleJoinSuccess}
+            onError={handleJoinError}
+          />
+
+          <EmailMismatchModal
+            open={mismatchModalOpen}
+            onClose={() => setMismatchModalOpen(false)}
+            workspaceName={inviteParams.workspaceName}
+            expectedEmail={inviteParams.email}
+            currentEmail={user.email || ""}
+            inviteId={inviteParams.inviteId}
+            workspaceId={inviteParams.workspaceId}
+            onSignOut={softLogOut}
+          />
+        </>
+      )}
     </PortalProvider>
   )
 }

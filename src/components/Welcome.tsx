@@ -1,16 +1,47 @@
-import { useState } from "react"
+import { useState, useEffect } from "react"
 import GetHelpModal from "./GetHelpModal"
+import FirstTimeUserModal from "./FirstTimeUserModal"
 import { ToastProvider } from "~/context/ToastContext"
 import ToastContainer from "./Toast"
 import { track } from "~/utils/analytics"
+import { getInviteContext } from "~/utils/inviteContext"
 
 export default function WelcomeScreen({ onSignIn }) {
   const [helpModalOpen, setHelpModalOpen] = useState(false)
+  const [showFirstTimeModal, setShowFirstTimeModal] = useState(false)
+  const [inviteParams, setInviteParams] = useState<{
+    email: string | null
+    workspaceName: string | null
+  }>({ email: null, workspaceName: null })
+
+  // Check if this is first-time install
+  useEffect(() => {
+    chrome.storage.local.get("firstTimeInstall", (result) => {
+      if (result.firstTimeInstall === true) {
+        setShowFirstTimeModal(true)
+      }
+    })
+  }, [])
+
+  useEffect(() => {
+    async function loadInviteParams() {
+      const ctx = await getInviteContext()
+      if (ctx) {
+        setInviteParams({
+          email: ctx.email || null,
+          workspaceName: ctx.workspaceName || null
+        })
+      }
+    }
+    loadInviteParams()
+  }, [])
 
   const handleSignIn = () => {
     track.userLoggedIn()
     onSignIn()
   }
+
+  const hasInvite = inviteParams.email && inviteParams.workspaceName
 
   return (
     <ToastProvider>
@@ -30,14 +61,26 @@ export default function WelcomeScreen({ onSignIn }) {
 
             {/* Primary CTA */}
             <div className="mt-10 flex flex-col items-center gap-4">
+              {hasInvite && (
+                <p className="text-sm text-slate-700 mb-2">
+                  You've been invited to join <span className="font-semibold text-slate-900">{inviteParams.workspaceName}</span>
+                </p>
+              )}
               <button
                 type="button"
                 onClick={handleSignIn}
                 className="inline-flex items-center gap-3 rounded-2xl bg-indigo-600 px-5 py-3 text-white font-medium shadow-lg shadow-indigo-600/20 hover:bg-indigo-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-indigo-400 active:scale-[0.98] transition-all"
-                aria-label="Sign in with Google"
+                aria-label={hasInvite ? `Join ${inviteParams.workspaceName} as ${inviteParams.email}` : "Sign in with Google"}
               >
                 <GoogleG />
-                Sign in with Google
+                {hasInvite ? (
+                  <span className="flex flex-col items-start gap-0.5">
+                    <span className="text-xs opacity-90">Join {inviteParams.workspaceName} as</span>
+                    <span className="font-semibold">{inviteParams.email}</span>
+                  </span>
+                ) : (
+                  "Sign in with Google"
+                )}
               </button>
 
               {/* Help link per spec: underline + brand color */}
@@ -47,6 +90,19 @@ export default function WelcomeScreen({ onSignIn }) {
               >
                 Can't sign in? Get help
               </button>
+
+              {/* Privacy policy link */}
+              <p className="text-xs text-slate-500">
+                By signing in, you agree to our{' '}
+                <a
+                  href="https://polartask.cc/privacy"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-indigo-600 underline underline-offset-2 hover:text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-indigo-400 rounded"
+                >
+                  Privacy Policy
+                </a>
+              </p>
             </div>
 
             {/* Feature highlights */}
@@ -69,6 +125,9 @@ export default function WelcomeScreen({ onSignIn }) {
 
         {/* Help Modal */}
         <GetHelpModal open={helpModalOpen} onClose={() => setHelpModalOpen(false)} />
+
+        {/* First Time User Modal */}
+        <FirstTimeUserModal open={showFirstTimeModal} onClose={() => setShowFirstTimeModal(false)} />
 
         {/* Toast Container */}
         <ToastContainer />

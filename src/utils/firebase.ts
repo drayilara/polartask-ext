@@ -1,6 +1,6 @@
 // src/lib/firebase.ts
 import { initializeApp, getApps } from "firebase/app"
-import { getAuth } from "firebase/auth"
+import { getAuth } from "firebase/auth/web-extension"
 import { getFirestore } from "firebase/firestore"
 
 // SAME config you already use

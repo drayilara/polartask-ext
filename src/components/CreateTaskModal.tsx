@@ -404,6 +404,84 @@ export default function CreateTaskModal({
               />
             </label>
 
+            {/* Email Context Callout */}
+            {isEditMode && mailAttachments.length > 0 && (() => {
+              const attachment = mailAttachments[0]
+              const capturer = members.find((m) => m.userId === task?.capturedBy)
+              const capturerName = capturer
+                ? (capturer.userId === userDoc?.uid ? "You" : (capturer.displayName || capturer.email || "Unknown"))
+                : "Unknown"
+
+              // Format received date
+              const receivedDate = attachment.receivedAt?.toDate ? attachment.receivedAt.toDate() : null
+              const receivedStr = receivedDate
+                ? receivedDate.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) +
+                  " at " +
+                  receivedDate.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
+                : "Unknown"
+
+              // Format captured date
+              const capturedDate = task?.capturedAt?.toDate ? task.capturedAt.toDate() : null
+              const capturedStr = capturedDate
+                ? capturedDate.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
+                : "Unknown"
+
+              return (
+                <section className="rounded-2xl border border-indigo-200 bg-indigo-50 p-4 shadow-sm">
+                  <div className="flex items-center gap-2 mb-3">
+                    <svg className="w-5 h-5 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+                    </svg>
+                    <h3 className="text-sm font-semibold text-indigo-900">Captured from Email</h3>
+                  </div>
+
+                  {/* User context - if provided */}
+                  {task?.captureContext && (
+                    <div className="mb-3">
+                      <p className="text-sm text-slate-700 leading-relaxed">
+                        {task.captureContext}
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Separator */}
+                  {task?.captureContext && (
+                    <div className="border-t border-dashed border-indigo-300 my-3" />
+                  )}
+
+                  {/* Email metadata */}
+                  <div className="space-y-2 text-xs text-slate-600">
+                    <div className="flex items-start gap-2">
+                      <span className="font-medium text-slate-700">From:</span>
+                      <span className="flex-1">{attachment.sender}</span>
+                    </div>
+                    <div className="flex items-start gap-2">
+                      <span className="font-medium text-slate-700">Received:</span>
+                      <span className="flex-1">{receivedStr}</span>
+                    </div>
+                  </div>
+
+                  {/* Gmail link */}
+                  <a
+                    href={attachment.gmailUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-indigo-700 hover:text-indigo-800 underline underline-offset-2 transition-colors duration-d1"
+                  >
+                    View in Gmail
+                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+                    </svg>
+                  </a>
+
+                  {/* Capture attribution */}
+                  <div className="mt-3 pt-3 border-t border-indigo-200 text-xs text-slate-500">
+                    Captured by {capturerName} on {capturedStr}
+                  </div>
+                </section>
+              )
+            })()}
+
             {/* Subtasks Section */}
             <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
               <header className="flex items-center justify-between">
@@ -1015,16 +1093,6 @@ export default function CreateTaskModal({
             </section>
           </div>
         </div>
-
-        {/* Created from email footer */}
-        {isEditMode && mailAttachments.length > 0 && (
-          <div className="mt-4 pt-3 border-t border-slate-200 flex items-center gap-1.5 text-xs text-slate-600">
-            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
-            </svg>
-            <span>Created from email</span>
-          </div>
-        )}
       </div>
     </Modal>
   )

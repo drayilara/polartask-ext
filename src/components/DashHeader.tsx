@@ -1,10 +1,10 @@
 import SearchFilterBar from "./SearchFilterBar"
 import FeedbackDropdown from "./FeedbackDropdown"
+import UserProfileDropdown from "./UserProfileDropdown"
 import ProjectDropdown from "./ProjectDropdown"
 import WorkspaceDropdown from "./WorkspaceDropdown"
 import type { UseTaskFiltersReturn } from "~/hooks/useTaskFilters"
 import type { WorkspaceWithRole } from "~/hooks/useWorkspaces"
-import { WrenchScrewdriverIcon } from "@heroicons/react/24/outline"
 import { useWorkspace } from "~/hooks/useWorkspace"
 
 type DashHeaderProps = {
@@ -12,6 +12,7 @@ type DashHeaderProps = {
   onSettingsClick: () => void
   onGetHelpClick: () => void
   onGiveFeedbackClick: () => void
+  onLogOut: () => void
   viewMode: "team" | "my-tasks"
   onViewModeChange: (mode: "team" | "my-tasks") => void
   filterControls: UseTaskFiltersReturn
@@ -38,6 +39,7 @@ export default function DashHeader({
   onSettingsClick,
   onGetHelpClick,
   onGiveFeedbackClick,
+  onLogOut,
   viewMode,
   onViewModeChange,
   filterControls,
@@ -90,19 +92,16 @@ export default function DashHeader({
             onGiveFeedbackClick={onGiveFeedbackClick}
           />
           <button
-            onClick={onSettingsClick}
-            className="grid place-items-center rounded-2xl border border-slate-200 bg-white h-[34px] w-[34px] text-slate-700 shadow-sm hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-400 active:scale-[0.98] transition-transform"
-            aria-label="Settings"
-            title="Settings"
-          >
-            <WrenchScrewdriverIcon className="w-[18px] h-[18px]" />
-          </button>
-          <button
             onClick={onInviteMemberClick}
             className="rounded-2xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-400 active:scale-[0.98] transition-transform flex-shrink-0 whitespace-nowrap"
           >
             Invite Member
           </button>
+          <UserProfileDropdown
+            userDoc={userDoc}
+            onSettingsClick={onSettingsClick}
+            onLogOut={onLogOut}
+          />
         </div>
       </div>
 

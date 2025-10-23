@@ -69,8 +69,8 @@ export function extractEmailFromContainer(emailContainer: HTMLElement): EmailDat
     if (snippetElement) {
       snippet = snippetElement.textContent?.trim() || ""
       // Limit snippet length
-      if (snippet.length > 200) {
-        snippet = snippet.substring(0, 200) + "..."
+      if (snippet.length > 5000) {
+        snippet = snippet.substring(0, 5000) + "..."
       }
     }
 

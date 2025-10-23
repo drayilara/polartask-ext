@@ -1,19 +1,14 @@
 // src/hooks/useAuth.ts
 // @ts-nocheck
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { initializeApp, getApps } from "firebase/app"
 import {
-  getAuth,
   signInWithCredential,
   GoogleAuthProvider,
   onAuthStateChanged,
   signOut,
-  type User,
-  setPersistence,
-  browserLocalPersistence
-} from "firebase/auth"
+  type User
+} from "firebase/auth/web-extension"
 import {
-  getFirestore,
   doc,
   getDoc,
   setDoc,
@@ -37,13 +32,8 @@ import { track } from "~/utils/analytics"
 // -----------------
 // Persistence helper
 // -----------------
-let persistenceSet = false
-async function ensurePersistence() {
-  if (!persistenceSet) {
-    await setPersistence(auth, browserLocalPersistence)
-    persistenceSet = true
-  }
-}
+// Note: firebase/auth/web-extension handles persistence automatically
+// No need to call setPersistence() explicitly
 
 // -----------------
 // Ensure user doc
@@ -100,11 +90,7 @@ export function useAuth(): UseAuthReturn {
   useEffect(() => {
     let cancelled = false
     ;(async () => {
-      try {
-        await ensurePersistence()
-      } catch {
-        // persistence is best-effort; continue
-      }
+      // Note: Persistence is automatic in web-extension version
 
       const unsub = onAuthStateChanged(auth, async (u) => {
         if (cancelled) return
@@ -193,7 +179,6 @@ export function useAuth(): UseAuthReturn {
   const signIn = useCallback(async () => {
     setError(null)
     try {
-      await ensurePersistence()
       const res = await chrome.runtime.sendMessage({ type: "PT_GOOGLE_OAUTH" })
       if (!res?.ok) throw new Error(res?.error || "OAuth failed")
 

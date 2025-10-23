@@ -1,5 +1,5 @@
 // src/utils/db.ts
-import type { User } from "firebase/auth"
+import type { User } from "firebase/auth/web-extension"
 import {
   arrayUnion,
   arrayRemove,
@@ -122,6 +122,9 @@ export type TaskDoc = {
   lastDueSoonNotificationAt: any
   lastOverdueNotificationAt: any
   isArchived: boolean
+  capturedBy?: string        // User ID who captured task from email
+  capturedAt?: any           // Timestamp when task was captured
+  captureContext?: string    // User's additional notes during capture
 }
 
 // -----------------
@@ -512,6 +515,9 @@ type CreateTaskArgs = {
   subtasks?: SubtaskDoc[]
   links?: LinkDoc[]
   mailAttachments?: MailAttachmentDoc[]
+  capturedBy?: string       // User ID who captured task from email
+  capturedAt?: any          // Timestamp when task was captured
+  captureContext?: string   // User's additional notes during capture
 }
 
 export async function createTask(
@@ -535,7 +541,10 @@ export async function createTask(
     tags = [],
     subtasks = [],
     links = [],
-    mailAttachments = []
+    mailAttachments = [],
+    capturedBy,
+    capturedAt,
+    captureContext
   } = args
 
   // Get max order for the status column
@@ -578,7 +587,10 @@ export async function createTask(
     completedAt: null,
     lastDueSoonNotificationAt: null,
     lastOverdueNotificationAt: null,
-    isArchived: false
+    isArchived: false,
+    ...(capturedBy && { capturedBy }),
+    ...(capturedAt && { capturedAt }),
+    ...(captureContext && { captureContext })
   })
 
   return taskId

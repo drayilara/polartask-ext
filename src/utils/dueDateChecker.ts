@@ -2,17 +2,20 @@ import { collection, query, where, getDocs, Timestamp, doc, updateDoc } from "fi
 import { db } from "./firebase"
 import { shouldSendEmailNotification } from "./taskNotifications"
 import type { TaskDoc } from "./db"
-import { sendMail } from "~/utils/sendMail"
-import { taskDueSoonEmailHtml, taskOverdueEmailHtml } from "~/utils/taskAssignmentEmailHtml"
+
+const API_BASE_URL = process.env.PLASMO_PUBLIC_API_BASE_URL
 
 /**
  * Email payload for rate-limited sending
  */
 interface EmailPayload {
-  to: string
-  subject: string
-  html: string
+  type: 'due-soon' | 'overdue'
+  recipientEmail: string
   taskTitle: string
+  taskDescription?: string | null
+  priority?: string | null
+  dueDate?: string | null
+  overdueBy?: string | null
 }
 
 /**
@@ -24,15 +27,21 @@ async function sendEmailsWithRateLimit(emails: EmailPayload[]): Promise<void> {
     const email = emails[i]
 
     try {
-      const result = await sendMail({
-        to: email.to,
-        subject: email.subject,
-        html: email.html
+      const response = await fetch(`${API_BASE_URL}/api/emails/send-task-schedule`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(email)
       })
 
-      console.log(`[dueDateChecker] Sent email ${i + 1}/${emails.length} for task "${email.taskTitle}" to ${email.to}`, result)
+      const data = await response.json()
+
+      if (!response.ok) {
+        console.error(`[dueDateChecker] API error for email ${i + 1}/${emails.length}:`, data)
+      } else {
+        console.log(`[dueDateChecker] Sent email ${i + 1}/${emails.length} for task "${email.taskTitle}" to ${email.recipientEmail}`, data)
+      }
     } catch (error) {
-      console.error(`[dueDateChecker] Failed to send email ${i + 1}/${emails.length} to ${email.to}:`, error)
+      console.error(`[dueDateChecker] Failed to send email ${i + 1}/${emails.length} to ${email.recipientEmail}:`, error)
     }
 
     // Wait 500ms before next email (2 requests/second max)
@@ -174,22 +183,16 @@ export async function checkDueSoonTasks(): Promise<void> {
                 : null
 
               // Collect email payload
-              const subject = `Task due soon: "${task.title}"`
-              const html = taskDueSoonEmailHtml({
+              emailsToSend.push({
+                type: 'due-soon',
+                recipientEmail,
                 taskTitle: task.title,
                 taskDescription: task.description,
                 priority: task.priority,
                 dueDate,
               })
 
-              emailsToSend.push({
-                to: recipientEmail,
-                subject,
-                html,
-                taskTitle: task.title
-              })
-
-              console.log(`[dueDateChecker] Queued email for task "${task.title}" to ${recipientEmail}`)
+              console.log(`[dueDateChecker] Queued due-soon email for task "${task.title}" to ${recipientEmail}`)
             } catch (error) {
               console.error(`[dueDateChecker] Failed to process recipient ${userId}:`, error)
             }
@@ -333,20 +336,14 @@ export async function checkOverdueTasks(): Promise<void> {
                 : null
 
               // Collect email payload
-              const subject = `Task overdue: "${task.title}"`
-              const html = taskOverdueEmailHtml({
+              emailsToSend.push({
+                type: 'overdue',
+                recipientEmail,
                 taskTitle: task.title,
                 taskDescription: task.description,
                 priority: task.priority,
                 dueDate: dueDateFormatted,
                 overdueBy: overdueText,
-              })
-
-              emailsToSend.push({
-                to: recipientEmail,
-                subject,
-                html,
-                taskTitle: task.title
               })
 
               console.log(`[dueDateChecker] Queued overdue email for task "${task.title}" to ${recipientEmail}`)

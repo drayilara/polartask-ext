@@ -15,6 +15,7 @@ import { useTaskFilters } from "~/hooks/useTaskFilters"
 import { useUser } from "~/hooks/useUser"
 import { useProjects } from "~/hooks/useProjects"
 import { useWorkspaces } from "~/hooks/useWorkspaces"
+import { useAuth } from "~/hooks/useAuth"
 import { track } from "~/utils/analytics"
 
 type ViewMode = "team" | "my-tasks"
@@ -28,6 +29,7 @@ export default function DashboardWrapper() {
 
   // User and workspaces
   const { userDoc } = useUser()
+  const { hardLogOut } = useAuth()
   const { workspaces, createWorkspace, updateWorkspace, deleteWorkspace, switchWorkspace } = useWorkspaces(userDoc?.uid)
   const { projects, setActiveProject } = useProjects(userDoc?.activeWorkspaceId)
 
@@ -84,6 +86,10 @@ export default function DashboardWrapper() {
 
     // Track feedback modal opened
     track.feedbackModalOpened()
+  }
+
+  const handleLogOut = () => {
+    hardLogOut()
   }
 
   const handleViewModeChange = (mode: ViewMode) => {
@@ -378,6 +384,7 @@ export default function DashboardWrapper() {
           onSettingsClick={handleOpenSettingsModal}
           onGetHelpClick={handleOpenHelpModal}
           onGiveFeedbackClick={handleOpenFeedbackModal}
+          onLogOut={handleLogOut}
           viewMode={viewMode}
           onViewModeChange={handleViewModeChange}
           filterControls={filterControls}

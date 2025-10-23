@@ -1,7 +1,12 @@
 // src/utils/inviteContext.ts
 // Store the invite context so Gmail can't eat it when users bounce around.
 
-type InviteCtx = { inviteId?: string | null; workspaceId?: string | null }
+export type InviteCtx = {
+  inviteId?: string | null
+  workspaceId?: string | null
+  email?: string | null
+  workspaceName?: string | null
+}
 const KEY = "pt_invite_ctx"
 
 function hasChromeStorage() {
@@ -10,7 +15,7 @@ function hasChromeStorage() {
 }
 
 export async function saveInviteContext(ctx: InviteCtx) {
-  if (!ctx?.inviteId && !ctx?.workspaceId) return
+  if (!ctx?.inviteId && !ctx?.workspaceId && !ctx?.email && !ctx?.workspaceName) return
   if (hasChromeStorage()) {
     await chrome.storage.local.set({ [KEY]: ctx })
   } else {

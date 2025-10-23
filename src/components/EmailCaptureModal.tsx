@@ -20,6 +20,8 @@ export default function EmailCaptureModal({ email, open, onClose }: EmailCapture
   const { userDoc } = useUser()
   const { workspaces } = useWorkspaces(userDoc?.uid)
 
+  const [taskTitle, setTaskTitle] = useState<string>("")
+  const [userContext, setUserContext] = useState<string>("")
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string>("")
   const [selectedProjectId, setSelectedProjectId] = useState<string>("")
   const [priority, setPriority] = useState<TaskPriority>("standard")
@@ -28,12 +30,15 @@ export default function EmailCaptureModal({ email, open, onClose }: EmailCapture
   // Fetch projects for selected workspace
   const { projects } = useProjects(selectedWorkspaceId || null)
 
-  // Initialize with active workspace when modal opens
+  // Initialize with active workspace and email subject when modal opens
   useEffect(() => {
     if (open && userDoc?.activeWorkspaceId) {
       setSelectedWorkspaceId(userDoc.activeWorkspaceId)
     }
-  }, [open, userDoc])
+    if (open && email?.subject) {
+      setTaskTitle(email.subject)
+    }
+  }, [open, userDoc, email])
 
   // Reset project selection when workspace changes
   useEffect(() => {
@@ -48,20 +53,24 @@ export default function EmailCaptureModal({ email, open, onClose }: EmailCapture
   }, [projects])
 
   const handleCreate = async () => {
-    if (!email || !selectedWorkspaceId || !selectedProjectId || !userDoc) {
+    if (!email || !selectedWorkspaceId || !selectedProjectId || !userDoc || !taskTitle.trim()) {
       return
     }
 
     setIsCreating(true)
     try {
+      // Build description: email metadata only (user context is stored separately in captureContext)
+      const description = `From: ${email.sender}${email.senderEmail ? ` <${email.senderEmail}>` : ""}\n\n${email.snippet}`
+
       await createTask(db, {
         workspaceId: selectedWorkspaceId,
         projectId: selectedProjectId,
         userId: userDoc.uid,
-        title: email.subject,
-        description: `From: ${email.sender}${email.senderEmail ? ` <${email.senderEmail}>` : ""}\n\n${email.snippet}`,
+        title: taskTitle.trim(),
+        description,
         priority,
         status: "not_started",
+        assignees: [userDoc.uid], // Auto-assign to capturer
         mailAttachments: [
           {
             id: crypto.randomUUID(),
@@ -72,12 +81,17 @@ export default function EmailCaptureModal({ email, open, onClose }: EmailCapture
             receivedAt: Timestamp.fromDate(email.receivedDate),
             gmailUrl: email.gmailUrl
           }
-        ]
+        ],
+        capturedBy: userDoc.uid,
+        capturedAt: Timestamp.now(),
+        captureContext: userContext.trim() || undefined
       })
 
       console.log("[PolarTask] Task created successfully from email")
 
       // Reset state and close
+      setTaskTitle("")
+      setUserContext("")
       setSelectedProjectId("")
       setPriority("standard")
       onClose()
@@ -91,6 +105,8 @@ export default function EmailCaptureModal({ email, open, onClose }: EmailCapture
 
   const handleClose = () => {
     if (!isCreating) {
+      setTaskTitle("")
+      setUserContext("")
       setSelectedProjectId("")
       setPriority("standard")
       onClose()
@@ -137,6 +153,34 @@ export default function EmailCaptureModal({ email, open, onClose }: EmailCapture
               </div>
             </div>
           </div>
+
+          {/* Task Title */}
+          <label className="block">
+            <span className="text-sm font-medium text-slate-700">
+              Task Title <span className="text-rose-600">*</span>
+            </span>
+            <input
+              type="text"
+              value={taskTitle}
+              onChange={(e) => setTaskTitle(e.target.value)}
+              placeholder="Enter task title..."
+              className="w-full mt-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400"
+            />
+          </label>
+
+          {/* Additional Context */}
+          <label className="block">
+            <span className="text-sm font-medium text-slate-700">
+              Additional Context <span className="text-slate-400">(optional)</span>
+            </span>
+            <textarea
+              value={userContext}
+              onChange={(e) => setUserContext(e.target.value)}
+              placeholder="Add notes about why you're creating this task..."
+              rows={3}
+              className="w-full mt-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400 resize-none"
+            />
+          </label>
 
           {/* Workspace Selector */}
           <label className="block">
@@ -235,7 +279,7 @@ export default function EmailCaptureModal({ email, open, onClose }: EmailCapture
           </button>
           <button
             onClick={handleCreate}
-            disabled={!selectedWorkspaceId || !selectedProjectId || isCreating}
+            disabled={!selectedWorkspaceId || !selectedProjectId || !taskTitle.trim() || isCreating}
             className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-medium hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
           >
             {isCreating ? "Creating..." : "Create Task"}

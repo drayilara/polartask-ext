@@ -241,7 +241,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 })
 
 // Create alarm on extension install/update
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener((details) => {
   console.log("[BG] Extension installed/updated, creating due date check alarm")
 
   // Create alarm to check every hour
@@ -251,6 +251,20 @@ chrome.runtime.onInstalled.addListener(() => {
   })
 
   console.log("[BG] Due date check alarm created")
+
+  // On first install, open Gmail with PolarTask and set flag
+  if (details.reason === "install") {
+    console.log("[BG] First-time install detected, opening PolarTask in Gmail")
+
+    // Set flag for first-time user modal
+    chrome.storage.local.set({ firstTimeInstall: true })
+
+    // Open Gmail with query param (Gmail strips hash during init, so we use query param
+    // and let content script navigate to #polartask after Gmail loads)
+    chrome.tabs.create({
+      url: "https://mail.google.com/mail/u/0/?polartask_install=true"
+    })
+  }
 })
 
 // Also create alarm on startup (in case extension was disabled/enabled)

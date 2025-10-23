@@ -1,15 +1,17 @@
 // src/utils/readPolarUrl.ts
 // Reads invite/workspace params from the current URL hash.
-// Example handled: https://mail.google.com/.../#polartask?inviteId=AAA&workspaceId=BBB
+// Example handled: https://mail.google.com/.../#polartask?inviteId=AAA&workspaceId=BBB&email=alice@company.com&workspaceName=Engineering%20Team
 export function readPolarParamsFromLocation() {
     const hash = window.location.hash || ""
     const qIndex = hash.indexOf("?")
-    if (qIndex < 0) return { inviteId: null, workspaceId: null }
-  
+    if (qIndex < 0) return { inviteId: null, workspaceId: null, email: null, workspaceName: null }
+
     const qs = new URLSearchParams(hash.slice(qIndex + 1))
     const inviteId = qs.get("inviteId")
     const workspaceId = qs.get("workspaceId")
-    return { inviteId, workspaceId }
+    const email = qs.get("email")
+    const workspaceName = qs.get("workspaceName")
+    return { inviteId, workspaceId, email, workspaceName }
   }
 
 export const POLAR_HASH = "#polartask"
@@ -29,9 +31,13 @@ export function isPolarHash(): boolean {
 export function getSavedPolarSuffix(): string {
   const inviteId = sessionStorage.getItem("pt_inviteId")
   const workspaceId = sessionStorage.getItem("pt_workspaceId")
+  const email = sessionStorage.getItem("pt_email")
+  const workspaceName = sessionStorage.getItem("pt_workspaceName")
   const params = new URLSearchParams()
   if (inviteId) params.set("inviteId", inviteId)
   if (workspaceId) params.set("workspaceId", workspaceId)
+  if (email) params.set("email", email)
+  if (workspaceName) params.set("workspaceName", workspaceName)
   const s = params.toString()
   return s ? `?${s}` : ""
 }

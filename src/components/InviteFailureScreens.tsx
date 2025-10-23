@@ -1,6 +1,6 @@
 // src/components/InviteFailureScreens.tsx
 import * as React from "react"
-import { getAuth, signOut } from "firebase/auth"
+import { getAuth, signOut } from "firebase/auth/web-extension"
 import { clearInviteContext } from "~/utils/inviteContext"
 
 export type InviteFailureCode =

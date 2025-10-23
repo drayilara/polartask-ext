@@ -10,7 +10,7 @@ export function useCaptureInvite() {
   useEffect(() => {
     const capture = () => {
       const ctx = readPolarParamsFromLocation()
-      if (ctx.inviteId || ctx.workspaceId) {
+      if (ctx.inviteId || ctx.workspaceId || ctx.email || ctx.workspaceName) {
         void saveInviteContext(ctx)
       }
     }

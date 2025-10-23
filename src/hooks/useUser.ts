@@ -1,6 +1,6 @@
 // src/hooks/useUser.ts
 import { useEffect, useState } from "react"
-import { onAuthStateChanged, type User as FirebaseUser } from "firebase/auth"
+import { onAuthStateChanged, type User as FirebaseUser } from "firebase/auth/web-extension"
 import { auth, db } from "~/utils/firebase"
 import { doc, onSnapshot, type Unsubscribe } from "firebase/firestore"
 
