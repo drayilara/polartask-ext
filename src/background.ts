@@ -1,5 +1,3 @@
-import { checkDueSoonTasks, checkOverdueTasks } from "~/utils/dueDateChecker"
-
 const API_BASE_URL = process.env.PLASMO_PUBLIC_API_BASE_URL
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -219,39 +217,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 })
 
-// Chrome alarms for due date notifications
-chrome.alarms.onAlarm.addListener((alarm) => {
-  console.log("[BG] Alarm fired:", alarm.name)
-
-  if (alarm.name === "check-due-dates") {
-    console.log("[BG] Running due date checks...")
-
-    // Run both checks in parallel
-    Promise.all([
-      checkDueSoonTasks(),
-      checkOverdueTasks()
-    ])
-      .then(() => {
-        console.log("[BG] Due date checks completed")
-      })
-      .catch((error) => {
-        console.error("[BG] Error running due date checks:", error)
-      })
-  }
-})
-
-// Create alarm on extension install/update
+// Handle extension install
 chrome.runtime.onInstalled.addListener((details) => {
-  console.log("[BG] Extension installed/updated, creating due date check alarm")
-
-  // Create alarm to check every hour
-  chrome.alarms.create("check-due-dates", {
-    delayInMinutes: 1, // First check after 1 minute
-    periodInMinutes: 60 // Then every hour
-  })
-
-  console.log("[BG] Due date check alarm created")
-
   // On first install, open Gmail with PolarTask and set flag
   if (details.reason === "install") {
     console.log("[BG] First-time install detected, opening PolarTask in Gmail")
@@ -265,21 +232,4 @@ chrome.runtime.onInstalled.addListener((details) => {
       url: "https://mail.google.com/mail/u/0/?polartask_install=true"
     })
   }
-})
-
-// Also create alarm on startup (in case extension was disabled/enabled)
-chrome.runtime.onStartup.addListener(() => {
-  console.log("[BG] Extension startup, ensuring due date check alarm exists")
-
-  chrome.alarms.get("check-due-dates", (alarm) => {
-    if (!alarm) {
-      chrome.alarms.create("check-due-dates", {
-        delayInMinutes: 1,
-        periodInMinutes: 60
-      })
-      console.log("[BG] Due date check alarm created on startup")
-    } else {
-      console.log("[BG] Due date check alarm already exists")
-    }
-  })
 })
