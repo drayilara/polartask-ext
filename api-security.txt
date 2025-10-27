@@ -6,6 +6,29 @@ PolarTask API Security Implementation
 Authentication is DISABLED for backwards compatibility with the Chrome Web Store version.
 All API endpoints are currently accessible without authentication.
 
+## UPDATE: Root Cause Identified and Resolved (2025-10-27)
+
+**The Issue:** The 307 redirect from `polartask.cc` → `www.polartask.cc` configured in Vercel
+was the PRIMARY cause of the CORS failures, not the authentication itself.
+
+**Why Redirects Break CORS:**
+When a browser performs a CORS preflight (OPTIONS request) and encounters a redirect, it
+requires CORS headers at EVERY step:
+1. OPTIONS to polartask.cc → needs CORS headers
+2. 307 redirect response → needs CORS headers
+3. OPTIONS to www.polartask.cc → needs CORS headers
+4. Final POST to www.polartask.cc → needs CORS headers
+
+Without CORS headers configured, the preflight chain fails at step 1.
+
+**The Fix:** Removed the redirect configuration in Vercel domain settings. Both `polartask.cc`
+and `www.polartask.cc` now point directly to the Next.js app without redirecting between them.
+
+**Result:** ✅ Extension works again. API calls succeed without authentication.
+
+**Next Steps:** With the redirect eliminated, re-enabling authentication is much simpler.
+We only need to add CORS middleware to handle OPTIONS preflight for the Authorization header.
+
 ## Background
 
 We implemented Firebase ID token authentication for our Next.js API (polar-task-api) to
@@ -31,19 +54,17 @@ the requested resource.
 
 ### Why It Happened
 
-1. **Custom Headers Trigger Preflight**: Adding the `Authorization` header changed our
-   requests from "simple" to "preflighted". Browsers now send an OPTIONS request first
-   to check if the server allows the custom header.
+1. **Domain Redirect Was the Root Cause**: The Vercel 307 redirect from `polartask.cc` →
+   `www.polartask.cc` created a complex CORS preflight chain. Even simple POST requests
+   with `Content-Type: application/json` trigger preflight, and the redirect multiplied
+   the CORS requirements.
 
-2. **Redirect Complicates CORS**: Our domain redirects from `polartask.cc` to
-   `www.polartask.cc`. During CORS preflight, redirects require CORS headers at
-   EVERY step:
-   - Original URL must have CORS headers
-   - Redirect response must have CORS headers
-   - Final URL must have CORS headers
+2. **Custom Headers Compound the Issue**: Adding the `Authorization` header changed our
+   requests from "simple" to "preflighted". Browsers send an OPTIONS request first to
+   check if the server allows the custom header.
 
 3. **Missing CORS Configuration**: Our Next.js API routes don't have CORS headers
-   configured, so the OPTIONS preflight requests fail.
+   configured, so the OPTIONS preflight requests fail at the first step.
 
 ## Infrastructure in Place (Ready to Re-enable)
 
@@ -141,12 +162,15 @@ const response = await fetch(`${API_BASE_URL}/api/emails/send-batch-invite`, {
 
 ## Paths Forward
 
-### Option 1: Add CORS Middleware to API (Recommended)
+### Option 1: Add CORS Middleware to API (Recommended - Now Much Simpler!)
+
+**Status:** ✅ Redirect removed, making this much simpler to implement
 
 **Pros:**
 - Clean, centralized solution
 - Works with any origin (including chrome-extension://)
 - Handles OPTIONS preflight automatically
+- No redirect means simpler CORS flow
 
 **Implementation:**
 Create `middleware.ts` in polar-task-api root:
@@ -187,48 +211,33 @@ export const config = {
 - https://nextjs.org/docs/app/building-your-application/routing/middleware
 - https://developer.mozilla.org/en-US/docs/Web/HTTP/CORS
 
-### Option 2: Fix Domain Redirect
+### Option 2: Use Next.js CORS Helper Package
 
-**Issue:**
-Redirect from polartask.cc → www.polartask.cc complicates CORS preflight.
-
-**Solution:**
-Configure Vercel to NOT redirect, or have extension use www.polartask.cc directly.
-
-**In Vercel:**
-- Go to Project Settings → Domains
-- Remove redirect or set one domain as primary without redirect
-
-**In Extension:**
-Update `.env.production`:
-```
-PLASMO_PUBLIC_API_BASE_URL=https://www.polartask.cc
-```
-
-### Option 3: Use Next.js CORS Helper Package
-
-Install a CORS package designed for Next.js App Router:
-
-```bash
-npm install @/lib/cors
-```
-
-Add CORS helper to each route:
+Add CORS handling to each route individually:
 
 ```typescript
-import { corsHeaders } from '@/lib/cors'
-
 export async function OPTIONS(request: NextRequest) {
-  return new NextResponse(null, { status: 200, headers: corsHeaders })
+  return new NextResponse(null, {
+    status: 200,
+    headers: {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    }
+  })
 }
 
 export async function POST(request: NextRequest) {
   // ... handler logic
-  return NextResponse.json(data, { headers: corsHeaders })
+  const response = NextResponse.json(data)
+  response.headers.set('Access-Control-Allow-Origin', '*')
+  return response
 }
 ```
 
-### Option 4: Use Chrome Extension Host Permissions
+**Note:** Option 1 (middleware) is preferred as it's more maintainable.
+
+### Option 3: Use Chrome Extension Host Permissions
 
 **Note:** This is NOT a replacement for authentication, but could simplify CORS.
 
@@ -244,7 +253,9 @@ Chrome extensions can bypass CORS if they have host permissions. We already have
 But CORS still applies because we're using `fetch()` from the background script.
 To fully bypass CORS, we'd need to use `chrome.webRequest` API, which is complex.
 
-### Option 5: Keep Public for Now, Add Rate Limiting
+**Note:** Not recommended. Better to implement proper CORS.
+
+### Option 4: Keep Public for Now, Add Rate Limiting
 
 **Temporary Solution:**
 - Keep API endpoints public (no auth)
@@ -263,34 +274,40 @@ To fully bypass CORS, we'd need to use `chrome.webRequest` API, which is complex
 
 ## Recommendation
 
-**Implement Option 1 (CORS Middleware) + Option 2 (Fix Redirect)**
+**Implement Option 1 (CORS Middleware)**
+
+✅ Redirect already fixed, making this much simpler!
+
+Steps to re-enable authentication:
 
 1. Add Next.js middleware.ts for global CORS handling
-2. Update extension to use www.polartask.cc directly (no redirect)
-3. Test locally with chrome-extension:// origin
-4. Re-enable authentication in both backend and extension
-5. Deploy to Vercel
-6. Test with production extension before publishing to store
+2. Test locally: Verify OPTIONS preflight returns 200 with correct headers
+3. Re-enable authentication in API routes (restore verifyAuthToken calls)
+4. Re-enable authentication in extension files (restore getAuthToken and Authorization header)
+5. Test locally with chrome-extension:// origin
+6. Deploy to Vercel
+7. Test with production API
+8. Monitor for any issues
 
-**Estimated Time:** 1-2 hours
-**Risk:** Low (can quickly rollback if issues persist)
+**Estimated Time:** 30-60 minutes (much faster without redirect complexity!)
+**Risk:** Low (redirect issue resolved, CORS is straightforward now)
 
 ## Testing Checklist
 
 Before re-enabling authentication:
 
+- [x] Verify no redirect exists between polartask.cc and www.polartask.cc (DONE)
 - [ ] Add CORS middleware to polar-task-api
 - [ ] Test OPTIONS preflight returns 200 with correct headers
-- [ ] Test POST with Authorization header succeeds
+- [ ] Test POST with Authorization header succeeds (locally)
 - [ ] Test from chrome-extension:// origin (local dev extension)
-- [ ] Fix domain redirect (polartask.cc → www.polartask.cc)
-- [ ] Re-enable auth in API routes
-- [ ] Re-enable auth in extension files
-- [ ] Test workspace invites
-- [ ] Test task notifications
+- [ ] Re-enable auth in API routes (add verifyAuthToken calls)
+- [ ] Re-enable auth in extension files (add getAuthToken and Authorization header)
+- [ ] Test workspace invites end-to-end
+- [ ] Test all task notification types
 - [ ] Deploy to Vercel
 - [ ] Test with production API
-- [ ] Verify store extension still works (or publish updated version)
+- [ ] Verify store extension works (or publish updated version if needed)
 
 ## References
 
@@ -314,4 +331,7 @@ Before re-enabling authentication:
 
 ## Last Updated
 
-2025-10-27 - Initial rollback and documentation
+2025-10-27 - Updated after identifying and fixing root cause (Vercel domain redirect)
+           - Redirect removed: polartask.cc and www.polartask.cc now work directly
+           - Extension working again without authentication
+           - Path forward simplified significantly
