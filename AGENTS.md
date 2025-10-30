@@ -1,7 +1,7 @@
 # Repository Guidelines
 
 ## Project Structure & Module Organization
-- `src/` holds the extension code. `background.ts` manages alarms, identity, and outbound notifications; `content.tsx` injects Gmail helpers; UI flows live in `popup/` with reusable views under `components/`. Shared state resides in `context/` and data hooks in `hooks/`.
+- `src/` holds the extension code. `background.ts` manages identity and outbound notifications; `content.tsx` injects Gmail helpers; UI flows live in `popup/` with reusable views under `components/`. Shared state resides in `context/` and data hooks in `hooks/`.
 - `utils/` centralizes Firebase, Resend, and domain helpers (selectors, email templates). Keep cross-cutting helpers here and favor pure functions.
 - `assets/` stores icons bundled by Plasmo. The `build/` directory is generated output—never edit by hand. `ui-samples/` contains design references that are not shipped.
 

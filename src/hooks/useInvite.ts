@@ -34,6 +34,7 @@ export function useInvite() {
       workspaceName = null,
       inviterName = null,
       inviterEmail = null,
+      inviterUserId,
       role,
       items,
     }: {
@@ -41,6 +42,7 @@ export function useInvite() {
       workspaceName?: string | null
       inviterName?: string | null
       inviterEmail?: string | null
+      inviterUserId: string
       role: "member" | "admin" | string
       items: string[]
     }): Promise<InviteResult> => {
@@ -73,6 +75,7 @@ export function useInvite() {
               workspaceName,
               inviterName,
               inviterEmail,
+              inviterUserId,
               email,
               role,
             })
@@ -93,10 +96,27 @@ export function useInvite() {
               email,
               error: e?.message || e,
             })
+
+            // Extract user-friendly error message from validation errors
+            let errorMessage = e?.message || "Failed to create invite."
+
+            // Parse structured error messages
+            if (errorMessage.includes("PERMISSION_DENIED:")) {
+              errorMessage = errorMessage.split("PERMISSION_DENIED:")[1].trim()
+            } else if (errorMessage.includes("SELF_INVITE:")) {
+              errorMessage = errorMessage.split("SELF_INVITE:")[1].trim()
+            } else if (errorMessage.includes("ALREADY_MEMBER:")) {
+              errorMessage = errorMessage.split("ALREADY_MEMBER:")[1].trim()
+            } else if (errorMessage.includes("DUPLICATE_INVITE:")) {
+              errorMessage = errorMessage.split("DUPLICATE_INVITE:")[1].trim()
+            } else if (errorMessage.includes("INVITER_NOT_MEMBER:")) {
+              errorMessage = errorMessage.split("INVITER_NOT_MEMBER:")[1].trim()
+            }
+
             results.push({
               email,
               ok: false,
-              error: e?.message || "Failed to create invite.",
+              error: errorMessage,
             })
           }
         }

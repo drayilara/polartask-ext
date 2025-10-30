@@ -32,6 +32,7 @@ type DashHeaderProps = {
   onDeleteProject: (project: { id: string; name: string }) => void
   projects: Array<{ id: string; name: string }>
   userDoc: any
+  isAdmin: boolean
 }
 
 export default function DashHeader({
@@ -58,7 +59,8 @@ export default function DashHeader({
   onEditProject,
   onDeleteProject,
   projects,
-  userDoc
+  userDoc,
+  isAdmin
 }: DashHeaderProps) {
 
   // Get workspace info for My Tasks view
@@ -91,12 +93,14 @@ export default function DashHeader({
             onGetHelpClick={onGetHelpClick}
             onGiveFeedbackClick={onGiveFeedbackClick}
           />
-          <button
-            onClick={onInviteMemberClick}
-            className="rounded-2xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-400 active:scale-[0.98] transition-transform flex-shrink-0 whitespace-nowrap"
-          >
-            Invite Member
-          </button>
+          {isAdmin && (
+            <button
+              onClick={onInviteMemberClick}
+              className="rounded-2xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-400 active:scale-[0.98] transition-transform flex-shrink-0 whitespace-nowrap"
+            >
+              Invite Member
+            </button>
+          )}
           <UserProfileDropdown
             userDoc={userDoc}
             onSettingsClick={onSettingsClick}

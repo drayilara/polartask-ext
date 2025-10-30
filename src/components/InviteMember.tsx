@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from "react"
 import { useInvite } from "~/hooks/useInvite"
 import { useUser } from "~/hooks/useUser"
 import { useWorkspace } from "~/hooks/useWorkspace"
+import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
 import { useToast } from "~/hooks/useToast"
 
 const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -17,15 +18,36 @@ export default function InviteMember({ onClose }: InviteMemberProps = {}) {
   const { sendInvites, loading, result } = useInvite()
   const { userDoc } = useUser()
   const { workspace: workspaceData } = useWorkspace(userDoc?.activeWorkspaceId)
+  const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
   const { showToast } = useToast()
   const inputRef = useRef<HTMLInputElement>(null)
+
+  // Check if current user has permission to invite
+  const currentUserMember = useMemo(
+    () => members.find((m) => m.userId === userDoc?.uid),
+    [members, userDoc?.uid]
+  )
+  const currentUserRole = currentUserMember?.role || null
+  const isAdmin = currentUserRole === "owner" || currentUserRole === "admin"
+
+  // Show permission error if not admin/owner
+  useEffect(() => {
+    if (members.length > 0 && !isAdmin) {
+      showToast({
+        type: "error",
+        message: "Only workspace owners and admins can invite members",
+        duration: 5000,
+      })
+      onClose?.()
+    }
+  }, [members, isAdmin, showToast, onClose])
 
   // Focus input on mount
   useEffect(() => {
     inputRef.current?.focus()
   }, [])
 
-  // Handle successful invites
+  // Handle invite results
   useEffect(() => {
     if (result) {
       if (result.ok && result.failed === 0) {
@@ -36,8 +58,26 @@ export default function InviteMember({ onClose }: InviteMemberProps = {}) {
           duration: 5000,
         })
         onClose?.()
+      } else if (result.failed > 0 && result.sent === 0) {
+        // All failed - show error toast for first failure and close modal
+        const firstError = result.results.find(r => !r.ok)
+        if (firstError) {
+          showToast({
+            type: "error",
+            message: firstError.error || "Failed to send invite",
+            duration: 5000,
+          })
+        }
+        onClose?.()
+      } else if (result.failed > 0 && result.sent > 0) {
+        // Partial success - show informational toast
+        showToast({
+          type: "info",
+          message: `Sent ${result.sent} invite${result.sent > 1 ? "s" : ""}, but ${result.failed} failed. Check console for details.`,
+          duration: 5000,
+        })
+        onClose?.()
       }
-      // Partial failures are handled by informational state below
     }
   }, [result, showToast, onClose])
 
@@ -101,20 +141,18 @@ export default function InviteMember({ onClose }: InviteMemberProps = {}) {
   }
 
   const handleSend = async () => {
-    if (!canSend) return
+    if (!canSend || !userDoc?.uid) return
 
     await sendInvites({
-      workspaceId: userDoc?.activeWorkspaceId!,
+      workspaceId: userDoc.activeWorkspaceId!,
       workspaceName: workspaceData?.name ?? null,
-      inviterName: userDoc?.displayName ?? null,
-      inviterEmail: userDoc?.email ?? null,
+      inviterName: userDoc.displayName ?? null,
+      inviterEmail: userDoc.email ?? null,
+      inviterUserId: userDoc.uid,
       role,
       items: validEmails,
     })
   }
-
-  // Show informational state if there are partial failures
-  const showInformationalState = result && (result.failed > 0 || !result.ok)
 
   return (
     <div className="flex flex-col max-h-[80vh]">
@@ -184,82 +222,6 @@ export default function InviteMember({ onClose }: InviteMemberProps = {}) {
             Admins can manage billing and workspace settings; Members can manage projects and tasks.
           </p>
         </div>
-
-        {/* Informational state for partial failures */}
-        {showInformationalState && (
-          <div className="mt-2 rounded-2xl border border-slate-200 bg-slate-50 p-4">
-            <div className="flex items-center justify-between mb-3">
-              <div className="text-sm font-medium text-slate-900">
-                Invite Results
-              </div>
-              <div className="text-xs text-slate-500">
-                {result.sent > 0 && (
-                  <span className="text-emerald-700">
-                    {result.sent} sent
-                  </span>
-                )}
-                {result.sent > 0 && result.failed > 0 && (
-                  <span className="mx-1">•</span>
-                )}
-                {result.failed > 0 && (
-                  <span className="text-red-700">
-                    {result.failed} failed
-                  </span>
-                )}
-              </div>
-            </div>
-
-            <ul className="max-h-60 overflow-auto divide-y rounded-xl border border-slate-200 bg-white text-sm">
-              {result.results.map((r: any) => (
-                <li
-                  key={r.email}
-                  className="flex items-start justify-between p-3 hover:bg-slate-50 transition-colors duration-[120ms]"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="font-medium break-all text-slate-900">
-                      {r.email}
-                    </div>
-                    {r.inviteUrl && !r.ok && (
-                      <a
-                        href={r.inviteUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-xs text-indigo-600 hover:underline inline-flex items-center gap-1 mt-1"
-                        onClick={(e) => {
-                          e.preventDefault()
-                          navigator.clipboard.writeText(r.inviteUrl)
-                          showToast({
-                            type: "success",
-                            message: "Invite link copied to clipboard",
-                            duration: 3000,
-                          })
-                        }}
-                      >
-                        Copy invite link
-                      </a>
-                    )}
-                    {!r.ok && r.error && (
-                      <div className="text-xs text-red-600 mt-1">
-                        {r.error}
-                      </div>
-                    )}
-                  </div>
-                  <div className="shrink-0 pl-3">
-                    {r.ok ? (
-                      <span className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200">
-                        Success
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] bg-red-50 text-red-700 ring-1 ring-red-200">
-                        Failed
-                      </span>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
       </div>
 
       {/* Footer */}

@@ -31,7 +31,7 @@ export type UseWorkspacesReturn = {
   error: string | null
   createWorkspace: (userId: string, name: string) => Promise<string>
   updateWorkspace: (workspaceId: string, updates: { name?: string }) => Promise<void>
-  deleteWorkspace: (workspaceId: string) => Promise<void>
+  deleteWorkspace: (workspaceId: string, userId: string) => Promise<void>
   switchWorkspace: (userId: string, workspaceId: string) => Promise<void>
 }
 
@@ -176,11 +176,11 @@ export function useWorkspaces(userId: string | null | undefined): UseWorkspacesR
   )
 
   const deleteWorkspace = useCallback(
-    async (workspaceId: string): Promise<void> => {
+    async (workspaceId: string, userId: string): Promise<void> => {
       try {
-        await deleteWorkspaceDb(db, workspaceId)
+        await deleteWorkspaceDb(db, workspaceId, userId)
       } catch (err: any) {
-        setError(err?.message ?? String(err))
+        // Don't set error state - let Dashboard handle it with toast
         throw err
       }
     },

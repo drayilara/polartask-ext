@@ -212,68 +212,138 @@ export async function updateWorkspace(
 
 export async function deleteWorkspace(
   db: Firestore,
-  workspaceId: string
+  workspaceId: string,
+  requestingUserId: string
 ): Promise<void> {
+  // PERMISSION CHECK: Verify user is owner or admin
+  const workspaceRef = doc(db, `workspaces/${workspaceId}`)
+  const workspaceSnap = await getDoc(workspaceRef)
+
+  if (!workspaceSnap.exists()) {
+    throw new Error(`Workspace ${workspaceId} not found`)
+  }
+
+  const workspaceData = workspaceSnap.data() as any
+  const isOwner = workspaceData.ownerUid === requestingUserId
+
+  if (!isOwner) {
+    // Check if user is admin
+    const memberRef = doc(db, `workspaces/${workspaceId}/members/${requestingUserId}`)
+    const memberSnap = await getDoc(memberRef)
+
+    if (!memberSnap.exists() || memberSnap.data().role !== "admin") {
+      throw new Error("Permission denied: Only workspace owners or admins can delete workspaces")
+    }
+  }
+
+  // PHASE 1: Read all data needed for the transaction
   // Get all projects in workspace
   const projectsRef = collection(db, `workspaces/${workspaceId}/projects`)
   const projectsSnapshot = await getDocs(projectsRef)
 
-  const batch = writeBatch(db)
-
-  // Delete all tasks in each project
+  // Get all tasks across all projects
+  const allTasksToDelete: any[] = []
   for (const projectDoc of projectsSnapshot.docs) {
     const projectId = projectDoc.id
     const tasksRef = collection(db, `workspaces/${workspaceId}/projects/${projectId}/tasks`)
     const tasksSnapshot = await getDocs(tasksRef)
-
-    tasksSnapshot.forEach((taskDoc) => {
-      batch.delete(taskDoc.ref)
-    })
-
-    // Delete the project
-    batch.delete(projectDoc.ref)
+    allTasksToDelete.push(...tasksSnapshot.docs)
   }
 
-  // Delete all members
+  // Get all members
   const membersRef = collection(db, `workspaces/${workspaceId}/members`)
   const membersSnapshot = await getDocs(membersRef)
-  membersSnapshot.forEach((memberDoc) => {
-    batch.delete(memberDoc.ref)
-  })
 
-  // Delete all flat memberships
+  // Get all flat memberships
   const membershipsQuery = query(
     collection(db, "memberships"),
     where("workspaceId", "==", workspaceId)
   )
   const membershipsSnapshot = await getDocs(membershipsQuery)
-  membershipsSnapshot.forEach((membershipDoc) => {
-    batch.delete(membershipDoc.ref)
-  })
 
-  // Delete all pending invites
+  // Get all pending invites
   const invitesQuery = query(
     collection(db, "invites"),
     where("workspaceId", "==", workspaceId)
   )
   const invitesSnapshot = await getDocs(invitesQuery)
-  invitesSnapshot.forEach((inviteDoc) => {
-    batch.delete(inviteDoc.ref)
-  })
 
-  // Remove workspace from all users' workspaceIds
-  membersSnapshot.forEach((memberDoc) => {
+  // For each member, determine their next workspace and current state
+  const userUpdates: Array<{
+    userId: string
+    currentActiveWorkspaceId: string | null
+    nextWorkspaceId: string | null
+  }> = []
+
+  for (const memberDoc of membersSnapshot.docs) {
     const userId = memberDoc.data().userId
-    batch.update(doc(db, "users", userId), {
-      workspaceIds: arrayRemove(workspaceId),
-      updatedAt: serverTimestamp()
+    const userRef = doc(db, "users", userId)
+    const userSnap = await getDoc(userRef)
+
+    if (userSnap.exists()) {
+      const userData = userSnap.data() as any
+      const currentActiveWorkspaceId = userData.activeWorkspaceId || null
+      const workspaceIds = (userData.workspaceIds || []).filter((id: string) => id !== workspaceId)
+
+      // If this was their active workspace, find next available workspace
+      let nextWorkspaceId: string | null = null
+      if (currentActiveWorkspaceId === workspaceId && workspaceIds.length > 0) {
+        nextWorkspaceId = workspaceIds[0] // Use first available workspace
+      }
+
+      userUpdates.push({ userId, currentActiveWorkspaceId, nextWorkspaceId })
+    }
+  }
+
+  // PHASE 2: Execute all writes in a transaction for atomicity
+  // Note: Firestore transactions are limited to 500 operations
+  // For very large workspaces, this may need to be chunked
+  await runTransaction(db, async (transaction) => {
+    // Delete all tasks
+    allTasksToDelete.forEach((taskDoc) => {
+      transaction.delete(taskDoc.ref)
     })
+
+    // Delete all projects
+    projectsSnapshot.forEach((projectDoc) => {
+      transaction.delete(projectDoc.ref)
+    })
+
+    // Delete all members
+    membersSnapshot.forEach((memberDoc) => {
+      transaction.delete(memberDoc.ref)
+    })
+
+    // Delete all flat memberships
+    membershipsSnapshot.forEach((membershipDoc) => {
+      transaction.delete(membershipDoc.ref)
+    })
+
+    // Delete all invites
+    invitesSnapshot.forEach((inviteDoc) => {
+      transaction.delete(inviteDoc.ref)
+    })
+
+    // Update all users (using pre-fetched data from Phase 1)
+    for (const { userId, currentActiveWorkspaceId, nextWorkspaceId } of userUpdates) {
+      const userRef = doc(db, "users", userId)
+      const updates: any = {
+        workspaceIds: arrayRemove(workspaceId),
+        updatedAt: serverTimestamp()
+      }
+
+      // If this was their active workspace, update to next available
+      if (currentActiveWorkspaceId === workspaceId) {
+        updates.activeWorkspaceId = nextWorkspaceId
+        updates.activeProjectId = null // Clear project since it's in deleted workspace
+      }
+
+      transaction.update(userRef, updates)
+    }
+
+    // Delete the workspace document
+    transaction.delete(workspaceRef)
   })
-
-  // Delete the workspace document
-  batch.delete(doc(db, "workspaces", workspaceId))
-
-  await batch.commit()
 }
 
 export async function ensurePrimaryWorkspace(db: Firestore, user: User): Promise<string> {
@@ -478,20 +548,63 @@ export async function deleteProject(
   workspaceId: string,
   projectId: string
 ): Promise<void> {
-  const batch = writeBatch(db)
-
-  // Delete all tasks in the project first
+  // PHASE 1: Read all data needed for the transaction
+  // Get all tasks to delete
   const tasksRef = collection(db, `workspaces/${workspaceId}/projects/${projectId}/tasks`)
   const tasksSnapshot = await getDocs(tasksRef)
 
-  tasksSnapshot.forEach((taskDoc) => {
-    batch.delete(taskDoc.ref)
+  // Get all workspace members
+  const membersRef = collection(db, `workspaces/${workspaceId}/members`)
+  const membersSnapshot = await getDocs(membersRef)
+
+  // Find which members have this project as their activeProjectId
+  const affectedUserIds: string[] = []
+  for (const memberDoc of membersSnapshot.docs) {
+    const userId = memberDoc.data().userId
+    const userRef = doc(db, "users", userId)
+    const userSnap = await getDoc(userRef)
+
+    if (userSnap.exists()) {
+      const userData = userSnap.data() as any
+      if (userData.activeProjectId === projectId) {
+        affectedUserIds.push(userId)
+      }
+    }
+  }
+
+  // Find the next available project to reassign affected members
+  let nextProjectId: string | null = null
+  if (affectedUserIds.length > 0) {
+    const projectsRef = collection(db, `workspaces/${workspaceId}/projects`)
+    const projectsSnapshot = await getDocs(query(projectsRef))
+
+    // Find first project that's not the one being deleted
+    for (const projectDoc of projectsSnapshot.docs) {
+      if (projectDoc.id !== projectId) {
+        nextProjectId = projectDoc.id
+        break
+      }
+    }
+  }
+
+  // PHASE 2: Execute all writes in a transaction for atomicity
+  await runTransaction(db, async (transaction) => {
+    // Delete all tasks
+    tasksSnapshot.forEach((taskDoc) => {
+      transaction.delete(taskDoc.ref)
+    })
+
+    // Delete the project document
+    transaction.delete(doc(db, `workspaces/${workspaceId}/projects/${projectId}`))
+
+    // Update all affected users' activeProjectId
+    for (const userId of affectedUserIds) {
+      transaction.update(doc(db, "users", userId), {
+        activeProjectId: nextProjectId,
+        updatedAt: serverTimestamp()
+      })
+    }
   })
-
-  // Delete the project document
-  batch.delete(doc(db, `workspaces/${workspaceId}/projects/${projectId}`))
-
-  await batch.commit()
 }
 
 // -----------------
@@ -762,6 +875,18 @@ export async function claimInviteForContext(
   }
 
   // happy path
+  // Get first available project in workspace to assign new member
+  let targetProjectId: string | null = null
+
+  const projectsRef = collection(db, `workspaces/${wsId}/projects`)
+  const projectsSnapshot = await getDocs(query(projectsRef))
+
+  if (!projectsSnapshot.empty) {
+    // Get the first project (could sort by order if needed)
+    const firstProject = projectsSnapshot.docs[0]
+    targetProjectId = firstProject.id
+  }
+
   const batch = writeBatch(db)
   batch.set(doc(db, `workspaces/${wsId}/members/${user.uid}`), {
     userId: user.uid,
@@ -778,6 +903,8 @@ export async function claimInviteForContext(
     doc(db, "users", user.uid),
     {
       workspaceIds: arrayUnion(wsId),
+      activeWorkspaceId: wsId,
+      activeProjectId: targetProjectId,
       updatedAt: serverTimestamp()
     },
     { merge: true }
@@ -819,11 +946,86 @@ export async function logInviteFailure(
 
 
 
+// -----------------
+// Invite Validation
+// -----------------
+async function validateInviteRequest(
+  db: Firestore,
+  workspaceId: string,
+  inviterUserId: string,
+  inviterEmail: string,
+  targetEmail: string
+): Promise<void> {
+  const normalizedTargetEmail = normEmail(targetEmail)
+  const normalizedInviterEmail = normEmail(inviterEmail)
+
+  // Check 1: Validate inviter has permission (admin or owner)
+  // Note: We assume anyone who can access this function is already a workspace member
+  const inviterMemberRef = doc(db, `workspaces/${workspaceId}/members/${inviterUserId}`)
+  const inviterMemberSnap = await getDoc(inviterMemberRef)
+
+  if (!inviterMemberSnap.exists()) {
+    // This should rarely happen - it means data is inconsistent
+    throw new Error("PERMISSION_DENIED: Only workspace owners and admins can invite members")
+  }
+
+  const inviterRole = inviterMemberSnap.data().role
+  if (inviterRole !== "owner" && inviterRole !== "admin") {
+    throw new Error("PERMISSION_DENIED: Only workspace owners and admins can invite members")
+  }
+
+  // Check 2: Prevent self-invite
+  if (normalizedTargetEmail === normalizedInviterEmail) {
+    throw new Error("SELF_INVITE: You cannot invite yourself")
+  }
+
+  // Check 3: Check if target email is already a workspace member
+  // First, find user by email
+  const usersQuery = query(
+    collection(db, "users"),
+    where("email", "==", normalizedTargetEmail)
+  )
+  const usersSnap = await getDocs(usersQuery)
+
+  if (!usersSnap.empty) {
+    const targetUserId = usersSnap.docs[0].id
+    const targetMemberRef = doc(db, `workspaces/${workspaceId}/members/${targetUserId}`)
+    const targetMemberSnap = await getDoc(targetMemberRef)
+
+    if (targetMemberSnap.exists()) {
+      throw new Error("ALREADY_MEMBER: This user is already a member of the workspace")
+    }
+  }
+
+  // Check 4: Check for active pending invite
+  const existingInviteQuery = query(
+    collection(db, "invites"),
+    where("workspaceId", "==", workspaceId),
+    where("email", "==", normalizedTargetEmail),
+    where("status", "==", "pending")
+  )
+  const existingInviteSnap = await getDocs(existingInviteQuery)
+
+  if (!existingInviteSnap.empty) {
+    // Check if the invite has expired
+    const existingInvite = existingInviteSnap.docs[0].data()
+    const expiresAt = existingInvite.expiresAt
+
+    if (expiresAt && expiresAt.toMillis() > Date.now()) {
+      throw new Error("DUPLICATE_INVITE: An active invite already exists for this email")
+    } else {
+      // Delete expired invite so a new one can be created
+      await writeBatch(db).delete(existingInviteSnap.docs[0].ref).commit()
+    }
+  }
+}
+
 type CreateInviteArgs = {
   workspaceId: string
   workspaceName?: string | null
   inviterName?: string | null
   inviterEmail?: string | null
+  inviterUserId: string
   email: string
   role?: "member" | "admin"
 }
@@ -835,9 +1037,19 @@ export async function createInviteInDb({
   workspaceName = null,
   inviterName = null,
   inviterEmail = null,
+  inviterUserId,
   email,
   role = "member"
 }: CreateInviteArgs) {
+  // Validate the invite request before creating
+  await validateInviteRequest(
+    db,
+    workspaceId,
+    inviterUserId,
+    inviterEmail || "",
+    email
+  )
+
   const expiresAt = Timestamp.fromDate(
     new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
   )
@@ -847,7 +1059,7 @@ export async function createInviteInDb({
     workspaceName,
     inviterName,
     inviterEmail,
-    email,
+    email: normEmail(email), // Normalize email for consistency
     role,
     status: "pending",
     createdAt: serverTimestamp(),

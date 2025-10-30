@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react"
+import { useState, useCallback, useEffect, useMemo } from "react"
 import DashHeader from "./DashHeader"
 import DashProjects from "./DashProjects"
 import MyTasksView from "./MyTasksView"
@@ -15,7 +15,9 @@ import { useTaskFilters } from "~/hooks/useTaskFilters"
 import { useUser } from "~/hooks/useUser"
 import { useProjects } from "~/hooks/useProjects"
 import { useWorkspaces } from "~/hooks/useWorkspaces"
+import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
 import { useAuth } from "~/hooks/useAuth"
+import { useToast } from "~/hooks/useToast"
 import { track } from "~/utils/analytics"
 
 type ViewMode = "team" | "my-tasks"
@@ -30,11 +32,20 @@ export default function DashboardWrapper() {
   // User and workspaces
   const { userDoc } = useUser()
   const { hardLogOut } = useAuth()
+  const { showToast } = useToast()
   const { workspaces, createWorkspace, updateWorkspace, deleteWorkspace, switchWorkspace } = useWorkspaces(userDoc?.uid)
   const { projects, setActiveProject } = useProjects(userDoc?.activeWorkspaceId)
+  const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
 
   // Filter controls
   const filterControls = useTaskFilters()
+
+  // Check if current user is admin/owner for invite permissions
+  const currentUserMember = useMemo(
+    () => members.find((m) => m.userId === userDoc?.uid),
+    [members, userDoc?.uid]
+  )
+  const isAdmin = currentUserMember?.role === "owner" || currentUserMember?.role === "admin"
 
   // State for task counts and tags (passed up from child components)
   const [taskCounts, setTaskCounts] = useState({ total: 0, filtered: 0 })
@@ -184,7 +195,11 @@ export default function DashboardWrapper() {
       closeWorkspaceModal()
     } catch (error) {
       console.error("Failed to create workspace:", error)
-      alert("Failed to create workspace. Please try again.")
+      showToast({
+        type: "error",
+        message: "Failed to create workspace. Please try again.",
+        duration: 5000
+      })
     }
   }
 
@@ -204,7 +219,11 @@ export default function DashboardWrapper() {
       closeWorkspaceModal()
     } catch (error) {
       console.error("Failed to update workspace:", error)
-      alert("Failed to update workspace. Please try again.")
+      showToast({
+        type: "error",
+        message: "Failed to update workspace. Please try again.",
+        duration: 5000
+      })
     }
   }
 
@@ -216,7 +235,7 @@ export default function DashboardWrapper() {
     const workspaceId = workspaceModalState.workspace.id
 
     try {
-      await deleteWorkspace(workspaceId)
+      await deleteWorkspace(workspaceId, userDoc.uid)
 
       // Track workspace deletion
       track.workspaceDeleted(workspaceId)
@@ -237,9 +256,25 @@ export default function DashboardWrapper() {
       }
 
       closeWorkspaceModal()
-    } catch (error) {
+    } catch (error: any) {
       console.error("Failed to delete workspace:", error)
-      alert("Failed to delete workspace. Please try again.")
+
+      // Check if it's a permission error
+      if (error?.message?.includes("Permission denied")) {
+        showToast({
+          type: "error",
+          message: "Only workspace owners or admins can delete workspaces",
+          duration: 5000
+        })
+      } else {
+        showToast({
+          type: "error",
+          message: "Failed to delete workspace. Please try again.",
+          duration: 5000
+        })
+      }
+
+      closeWorkspaceModal()
     }
   }
 
@@ -404,6 +439,7 @@ export default function DashboardWrapper() {
           onDeleteProject={handleDeleteProject}
           projects={projects}
           userDoc={userDoc}
+          isAdmin={isAdmin}
         />
 
         <ActiveFilterBadges filterControls={filterControls} />
