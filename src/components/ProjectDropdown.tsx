@@ -1,4 +1,5 @@
 // ProjectDropdown.tsx
+import { useState } from "react"
 import { Menu } from "@headlessui/react"
 import { ChevronDownIcon, PencilIcon, TrashIcon, FolderIcon } from "@heroicons/react/24/outline"
 
@@ -22,17 +23,37 @@ export default function ProjectDropdown({
   // Find active project for button label
   const activeProject = projects.find((p) => p.id === activeProjectId)
 
+  // Tooltip state
+  const [showTooltip, setShowTooltip] = useState(false)
+
   return (
     <Menu as="div" className="relative inline-block text-left">
-      <Menu.Button
-        className={`inline-flex items-center gap-2 rounded-2xl border border-slate-200 bg-white px-3 py-1.5 text-sm shadow-sm hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-400 active:scale-[0.98] transition-[transform,background-color] duration-[var(--motion-d1)] ${
-          activeProject ? "text-indigo-700 font-medium" : "text-slate-600"
-        }`}
+      <div
+        className="relative"
+        onMouseEnter={() => setShowTooltip(true)}
+        onMouseLeave={() => setShowTooltip(false)}
       >
+        {/* Custom tooltip */}
+        {showTooltip && (
+          <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-3 py-1.5 bg-slate-900 text-white text-xs rounded-lg shadow-lg whitespace-nowrap animate-[fade-in_150ms_ease-out] z-[200]">
+            Select project
+            {/* Arrow pointer */}
+            <div className="absolute top-full left-1/2 -translate-x-1/2 -mt-px">
+              <div className="border-4 border-transparent border-t-slate-900" />
+            </div>
+          </div>
+        )}
+
+        <Menu.Button
+          className={`inline-flex items-center gap-2 rounded-2xl border border-slate-200 bg-white px-3 py-1.5 text-sm shadow-sm hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-400 active:scale-[0.98] transition-[transform,background-color] duration-[var(--motion-d1)] ${
+            activeProject ? "text-indigo-700 font-medium" : "text-slate-600"
+          }`}
+        >
         <FolderIcon className="w-4 h-4 text-slate-400" />
         {activeProject ? activeProject.name : "Select project"}
         <ChevronDownIcon className="w-4 h-4" />
       </Menu.Button>
+      </div>
 
       <Menu.Items className="absolute left-0 mt-2 w-64 origin-top-left rounded-2xl border border-slate-200 bg-white shadow-lg focus:outline-none z-[100] animate-menu-in max-h-[400px] overflow-y-auto">
         <div className="py-1">

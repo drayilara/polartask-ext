@@ -6,6 +6,25 @@ import { useUser } from "~/hooks/useUser"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
 import type { TaskStatus, TaskPriority, SubtaskDoc, LinkDoc, MailAttachmentDoc, TaskDoc } from "~/utils/db"
 
+/* ---------- Keyframe Animations ---------- */
+const styleSheet = document.createElement("style")
+styleSheet.textContent = `
+  @keyframes scaleIn {
+    from {
+      opacity: 0;
+      transform: scale(0.3);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+`
+if (!document.head.querySelector('style[data-scale-in]')) {
+  styleSheet.setAttribute('data-scale-in', 'true')
+  document.head.appendChild(styleSheet)
+}
+
 /* ---------- Color Palette ---------- */
 const COLOR_PALETTE = [
   { id: "rose", label: "Urgent", style: { background: "#fecdd3", boxShadow: "inset 0 0 0 2px #fda4af" } },
@@ -1122,11 +1141,24 @@ function ProgressRing({ value = 0, size = 14, stroke = 2 }: { value?: number; si
 }
 
 function CardColorDot({ id, size = 32 }: { id: string | null; size?: number }) {
-  const colorStyle = COLOR_PALETTE.find((c) => c.id === id)?.style || COLOR_PALETTE[1].style // default to sky
+  // Hide circle when no color is selected
+  if (!id) return null
+
+  const colorStyle = COLOR_PALETTE.find((c) => c.id === id)?.style
+
+  // If color ID doesn't match palette, hide it
+  if (!colorStyle) return null
+
   return (
     <span
       className="rounded-full ring-2"
-      style={{ width: size, height: size, flexShrink: 0, ...colorStyle }}
+      style={{
+        width: size,
+        height: size,
+        flexShrink: 0,
+        ...colorStyle,
+        animation: 'scaleIn 250ms cubic-bezier(0.34, 1.56, 0.64, 1)'
+      }}
     />
   )
 }

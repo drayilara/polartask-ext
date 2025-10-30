@@ -1,4 +1,5 @@
 // KanbanColumn.tsx
+import { useState } from "react"
 import TaskCard from "./TaskCard"
 import type { TaskDoc, TaskStatus } from "~/utils/db"
 
@@ -43,6 +44,7 @@ export default function KanbanColumn({
   onStartDrag
 }: KanbanColumnProps) {
   const isOver = drag?.over === status
+  const [showTooltip, setShowTooltip] = useState(false)
 
   return (
     <div
@@ -60,20 +62,36 @@ export default function KanbanColumn({
           </span>
         </div>
 
-        <button
-          onClick={() => onAddTask(status)}
-          className="p-1.5 rounded-lg hover:bg-slate-50 active:scale-[0.98] transition-all duration-d1 focus:outline-none focus:ring-2 focus:ring-indigo-400"
-          title="Add task"
-          aria-label={`Add task to ${title}`}
+        <div
+          className="relative"
+          onMouseEnter={() => setShowTooltip(true)}
+          onMouseLeave={() => setShowTooltip(false)}
         >
-          <svg className="w-4 h-4 text-slate-600" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              d="M12 4v16m8-8H4"
-            />
-          </svg>
-        </button>
+          {/* Custom tooltip */}
+          {showTooltip && (
+            <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-3 py-1.5 bg-slate-900 text-white text-xs rounded-lg shadow-lg whitespace-nowrap animate-[fade-in_150ms_ease-out] z-[200]">
+              Add task
+              {/* Arrow pointer */}
+              <div className="absolute top-full left-1/2 -translate-x-1/2 -mt-px">
+                <div className="border-4 border-transparent border-t-slate-900" />
+              </div>
+            </div>
+          )}
+
+          <button
+            onClick={() => onAddTask(status)}
+            className="p-1.5 rounded-lg hover:bg-slate-50 active:scale-[0.98] transition-all duration-d1 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+            aria-label={`Add task to ${title}`}
+          >
+            <svg className="w-4 h-4 text-slate-600" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M12 4v16m8-8H4"
+              />
+            </svg>
+          </button>
+        </div>
       </div>
 
       {/* Tasks List */}

@@ -67,7 +67,7 @@ export default function DashHeader({
   const { workspace } = useWorkspace(userDoc?.activeWorkspaceId)
 
   return (
-    <header className="sticky top-0 z-40 backdrop-blur supports-[backdrop-filter]:bg-white/70 bg-white border-b border-slate-200">
+    <header className="sticky top-0 z-40 backdrop-blur supports-[backdrop-filter]:bg-white/70 bg-white border-b border-slate-200 overflow-visible">
       {/* Row 1: Title + Action Bar + Invite */}
       <div className="relative z-20 px-6 py-3 flex items-center gap-3 overflow-x-auto">
         <div className="flex-shrink-0">
@@ -110,29 +110,44 @@ export default function DashHeader({
       </div>
 
       {/* Row 2: Workspace + Projects + View Switcher */}
-      <div className="px-6 pb-3 flex items-center gap-3">
-        {/* Only show workspace dropdown in Team view */}
+      <div className="px-6 pb-3 flex items-center gap-3 overflow-visible">
+        {/* Only show workspace and project dropdowns in Team view */}
         {viewMode === "team" && (
-          <WorkspaceDropdown
-            workspaces={workspaces}
-            activeWorkspaceId={activeWorkspaceId}
-            onWorkspaceChange={onWorkspaceChange}
-            onAddWorkspace={onAddWorkspace}
-            onEditWorkspace={onEditWorkspace}
-            onDeleteWorkspace={onDeleteWorkspace}
-          />
-        )}
+          <>
+            <WorkspaceDropdown
+              workspaces={workspaces}
+              activeWorkspaceId={activeWorkspaceId}
+              onWorkspaceChange={onWorkspaceChange}
+              onAddWorkspace={onAddWorkspace}
+              onEditWorkspace={onEditWorkspace}
+              onDeleteWorkspace={onDeleteWorkspace}
+            />
 
-        {/* Only show project dropdown in Team view */}
-        {viewMode === "team" && (
-          <ProjectDropdown
-            projects={projects}
-            activeProjectId={activeProjectId}
-            onProjectChange={onProjectChange}
-            onAddProject={onAddProject}
-            onEditProject={onEditProject}
-            onDeleteProject={onDeleteProject}
-          />
+            {/* Chevron separator */}
+            <svg
+              className="w-4 h-4 text-slate-400 flex-shrink-0"
+              viewBox="0 0 24 24"
+              fill="none"
+              xmlns="http://www.w3.org/2000/svg"
+            >
+              <path
+                d="M9 6l6 6-6 6"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+
+            <ProjectDropdown
+              projects={projects}
+              activeProjectId={activeProjectId}
+              onProjectChange={onProjectChange}
+              onAddProject={onAddProject}
+              onEditProject={onEditProject}
+              onDeleteProject={onDeleteProject}
+            />
+          </>
         )}
         <div className="ml-auto">
           <ViewSwitcher
