@@ -3,15 +3,27 @@
 // Example handled: https://mail.google.com/.../#polartask?inviteId=AAA&workspaceId=BBB&email=alice@company.com&workspaceName=Engineering%20Team
 export function readPolarParamsFromLocation() {
     const hash = window.location.hash || ""
-    const qIndex = hash.indexOf("?")
-    if (qIndex < 0) return { inviteId: null, workspaceId: null, email: null, workspaceName: null }
+    console.log("[PolarTask] readPolarParams: Parsing hash:", hash)
 
-    const qs = new URLSearchParams(hash.slice(qIndex + 1))
+    const qIndex = hash.indexOf("?")
+    if (qIndex < 0) {
+      console.log("[PolarTask] readPolarParams: No query string found in hash")
+      return { inviteId: null, workspaceId: null, email: null, workspaceName: null, activeProjectId: null }
+    }
+
+    const queryString = hash.slice(qIndex + 1)
+    console.log("[PolarTask] readPolarParams: Query string:", queryString)
+
+    const qs = new URLSearchParams(queryString)
     const inviteId = qs.get("inviteId")
     const workspaceId = qs.get("workspaceId")
     const email = qs.get("email")
     const workspaceName = qs.get("workspaceName")
-    return { inviteId, workspaceId, email, workspaceName }
+    const activeProjectId = qs.get("projectId") // URL param is "projectId", returned as "activeProjectId"
+
+    const result = { inviteId, workspaceId, email, workspaceName, activeProjectId }
+    console.log("[PolarTask] readPolarParams: Parsed params:", result)
+    return result
   }
 
 export const POLAR_HASH = "#polartask"

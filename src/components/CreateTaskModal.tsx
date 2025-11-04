@@ -1,5 +1,5 @@
 // CreateTaskModal.tsx
-import { useState, useEffect, useMemo } from "react"
+import { useState, useEffect, useMemo, useRef } from "react"
 import { Disclosure } from "@headlessui/react"
 import Modal from "./Modal"
 import { useUser } from "~/hooks/useUser"
@@ -117,6 +117,18 @@ export default function CreateTaskModal({
   const [subtasks, setSubtasks] = useState<SubtaskDoc[]>([])
   const [subtaskInput, setSubtaskInput] = useState("")
 
+  // Drag-and-drop state for subtasks (simple approach)
+  type DragState = {
+    id: string
+    startY: number
+    y: number
+    index: number
+    height: number
+  }
+  const [drag, setDrag] = useState<DragState | null>(null)
+  const subtaskListRef = useRef<HTMLUListElement | null>(null)
+  const rowHeight = 52 // Approximate height of subtask row in px
+
   // Tags state
   const [tags, setTags] = useState<string[]>([])
   const [tagInput, setTagInput] = useState("")
@@ -198,10 +210,30 @@ export default function CreateTaskModal({
     setSubtasks(subtasks.filter((st) => st.id !== id))
   }
 
+  // Helper to sort subtasks: incomplete first, completed last
+  const sortSubtasks = (subtaskList: SubtaskDoc[]): SubtaskDoc[] => {
+    return [...subtaskList].sort((a, b) => {
+      // Incomplete first, completed last
+      if (a.completed === b.completed) {
+        return a.order - b.order // Maintain original order within groups
+      }
+      return a.completed ? 1 : -1
+    })
+  }
+
   const toggleSubtask = (id: string) => {
-    setSubtasks(
-      subtasks.map((st) => (st.id === id ? { ...st, completed: !st.completed } : st))
+    // Toggle completion status
+    const updated = subtasks.map((st) =>
+      st.id === id ? { ...st, completed: !st.completed } : st
     )
+
+    // Re-sort: incomplete first, completed last
+    const sorted = sortSubtasks(updated)
+
+    // Recalculate order values to maintain proper ordering
+    const reordered = sorted.map((st, index) => ({ ...st, order: index }))
+
+    setSubtasks(reordered)
   }
 
   // Tag handlers
@@ -253,6 +285,121 @@ export default function CreateTaskModal({
       setCopiedLinkId(linkId)
       setTimeout(() => setCopiedLinkId(null), 2000)
     })
+  }
+
+  // Drag-and-drop handlers for subtasks
+  const incompleteSubtasks = useMemo(() => subtasks.filter(st => !st.completed), [subtasks])
+
+  const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n))
+
+  const startDrag = (e: React.PointerEvent, id: string, index: number) => {
+    e.preventDefault()
+    e.stopPropagation()
+    const pointerY = e.clientY
+    setDrag({ id, startY: pointerY, y: 0, index, height: rowHeight })
+
+    // Capture pointer for smoother drag
+    if (e.currentTarget instanceof Element && e.currentTarget.setPointerCapture && e.pointerId !== undefined) {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    }
+  }
+
+  const onPointerMove = (e: PointerEvent) => {
+    if (!drag) return
+    const pointerY = e.clientY
+    const deltaY = pointerY - drag.startY
+    setDrag(prev => prev ? { ...prev, y: deltaY } : null)
+  }
+
+  const finishDrag = () => {
+    if (!drag) return
+    const listTop = subtaskListRef.current?.getBoundingClientRect().top ?? 0
+    const currentCenterY = drag.startY + drag.y - listTop + drag.height / 2
+    let targetIndex = clamp(Math.floor(currentCenterY / rowHeight), 0, incompleteSubtasks.length - 1)
+
+    const from = drag.index
+    const to = targetIndex
+
+    if (from !== to) {
+      // Reorder incomplete subtasks
+      const newOrder = incompleteSubtasks.slice()
+      const [moved] = newOrder.splice(from, 1)
+      newOrder.splice(to, 0, moved)
+
+      // Update order field sequentially
+      const reordered = newOrder.map((st, i) => ({ ...st, order: i }))
+
+      // Merge with completed subtasks
+      const completedList = subtasks.filter(st => st.completed)
+      setSubtasks([...reordered, ...completedList])
+    }
+    setDrag(null)
+  }
+
+  // Window event listeners for drag
+  useEffect(() => {
+    if (!drag) return
+
+    const onUp = () => finishDrag()
+    const onMove = (e: PointerEvent) => onPointerMove(e)
+
+    window.addEventListener("pointerup", onUp)
+    window.addEventListener("pointermove", onMove)
+    document.body.style.cursor = "grabbing"
+
+    return () => {
+      window.removeEventListener("pointerup", onUp)
+      window.removeEventListener("pointermove", onMove)
+      document.body.style.cursor = ""
+    }
+  }, [drag])
+
+  // Visual style helper for subtask animation
+  const getSubtaskStyle = (id: string, index: number) => {
+    const isDragging = drag && drag.id === id
+    let translateY = 0
+
+    if (drag && !isDragging) {
+      const listTop = subtaskListRef.current?.getBoundingClientRect().top ?? 0
+      const overIndex = clamp(
+        Math.floor((drag.startY + drag.y - listTop) / rowHeight),
+        0,
+        incompleteSubtasks.length - 1
+      )
+
+      // Shift items to make space for dragged item
+      if (index > drag.index && index <= overIndex) translateY = -rowHeight
+      if (index < drag.index && index >= overIndex) translateY = rowHeight
+    }
+
+    return {
+      transform: `translateY(${isDragging ? drag.y : translateY}px)`,
+      zIndex: isDragging ? 10 : 0,
+      boxShadow: isDragging ? "0 8px 24px rgba(0,0,0,0.15)" : "",
+      transition: isDragging ? "none" : "transform 160ms ease, box-shadow 160ms ease",
+      cursor: isDragging ? "grabbing" : "default"
+    }
+  }
+
+  // Keyboard reordering support
+  const onKeyReorder = (e: React.KeyboardEvent, index: number) => {
+    if (!(e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown"))) return
+    e.preventDefault()
+
+    const dir = e.key === "ArrowUp" ? -1 : 1
+    const to = clamp(index + dir, 0, incompleteSubtasks.length - 1)
+    if (to === index) return
+
+    const copy = incompleteSubtasks.slice()
+    const [m] = copy.splice(index, 1)
+    copy.splice(to, 0, m)
+
+    // Update order field sequentially
+    const reordered = copy.map((st, i) => ({ ...st, order: i }))
+
+    // Merge with completed subtasks
+    const completedList = subtasks.filter(st => st.completed)
+    setSubtasks([...reordered, ...completedList])
   }
 
   const handleSubmit = async () => {
@@ -358,6 +505,7 @@ export default function CreateTaskModal({
   }, [subtasks])
 
   return (
+    <>
     <Modal open={open} onClose={handleClose} ariaLabel={isEditMode ? "Edit Task" : "Create Task"}>
       <div className="flex flex-col max-h-[85vh]">
         {/* Header with title, progress, and actions */}
@@ -510,11 +658,82 @@ export default function CreateTaskModal({
                 </h3>
                 <span className="text-xs text-slate-500">{subtaskProgress.pct}%</span>
               </header>
-              <ul className="mt-2 space-y-2">
-                {subtasks.map((subtask) => (
+              <ul ref={subtaskListRef} className="mt-2 space-y-2 select-none">
+                {/* Incomplete subtasks */}
+                {incompleteSubtasks.map((subtask, index) => {
+                  const isDragging = drag?.id === subtask.id
+
+                  return (
+                    <li
+                      key={subtask.id}
+                      className={`group flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 shadow-sm will-change-transform ${
+                        isDragging ? "ring-2 ring-indigo-200" : ""
+                      }`}
+                      style={getSubtaskStyle(subtask.id, index)}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={subtask.completed}
+                        onChange={() => toggleSubtask(subtask.id)}
+                        className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-400"
+                      />
+                      <input
+                        value={subtask.title}
+                        onChange={(e) =>
+                          setSubtasks((prev) =>
+                            prev.map((st) => (st.id === subtask.id ? { ...st, title: e.target.value } : st))
+                          )
+                        }
+                        className={`flex-1 bg-transparent text-sm outline-none ${
+                          subtask.completed ? "line-through text-slate-400" : "text-slate-900"
+                        }`}
+                      />
+
+                      {/* Drag handle (right side) */}
+                      <button
+                        type="button"
+                        onPointerDown={(e) => startDrag(e, subtask.id, index)}
+                        onKeyDown={(e) => onKeyReorder(e, index)}
+                        aria-label="Drag to reorder. Hold Alt and use arrows to reorder with keyboard."
+                        className="shrink-0 grid place-items-center h-7 w-7 rounded-lg border border-slate-200 text-slate-400 hover:text-slate-600 hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                      >
+                        <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="currentColor" aria-hidden="true">
+                          <circle cx="5" cy="7" r="1.5"/>
+                          <circle cx="12" cy="7" r="1.5"/>
+                          <circle cx="19" cy="7" r="1.5"/>
+                          <circle cx="5" cy="14" r="1.5"/>
+                          <circle cx="12" cy="14" r="1.5"/>
+                          <circle cx="19" cy="14" r="1.5"/>
+                        </svg>
+                      </button>
+
+                      <button
+                        onClick={() => removeSubtask(subtask.id)}
+                        className="opacity-0 group-hover:opacity-100 transition-opacity p-1.5 rounded-lg text-slate-500 hover:bg-slate-100"
+                        aria-label="Remove subtask"
+                        type="button"
+                      >
+                        ×
+                      </button>
+                    </li>
+                  )
+                })}
+
+                {/* Completed label (if any completed) */}
+                {subtasks.some(st => st.completed) && (
+                  <li className="text-xs text-slate-500 font-medium mt-6 mb-2 px-1">
+                    Completed
+                  </li>
+                )}
+
+                {/* Completed subtasks */}
+                {subtasks.filter(st => st.completed).map((subtask) => (
                   <li
                     key={subtask.id}
                     className="group flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 shadow-sm animate-item-in"
+                    style={{
+                      transition: 'all 180ms cubic-bezier(0.2, 0.8, 0.2, 1)'
+                    }}
                   >
                     <input
                       type="checkbox"

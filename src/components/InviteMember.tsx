@@ -143,12 +143,16 @@ export default function InviteMember({ onClose }: InviteMemberProps = {}) {
   const handleSend = async () => {
     if (!canSend || !userDoc?.uid) return
 
+    // Get inviter's active project (workspace-scoped preferred, then global fallback)
+    const inviterActiveProjectId = currentUserMember?.activeProjectId || userDoc.activeProjectId || null
+
     await sendInvites({
       workspaceId: userDoc.activeWorkspaceId!,
       workspaceName: workspaceData?.name ?? null,
       inviterName: userDoc.displayName ?? null,
       inviterEmail: userDoc.email ?? null,
       inviterUserId: userDoc.uid,
+      activeProjectId: inviterActiveProjectId,
       role,
       items: validEmails,
     })

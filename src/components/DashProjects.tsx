@@ -2,6 +2,7 @@ import { useEffect, useState, useMemo, useRef } from "react"
 import type { UseTaskFiltersReturn } from "~/hooks/useTaskFilters"
 import { useUser } from "~/hooks/useUser"
 import { useProjects } from "~/hooks/useProjects"
+import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
 import { useTasks } from "~/hooks/useTasks"
 import {
   sendAssignmentNotifications,
@@ -13,7 +14,7 @@ import {
 import { track } from "~/utils/analytics"
 import Modal from "./Modal"
 import KanbanColumn from "./KanbanColumn"
-import CreateTaskModal from "./CreateTaskModal"
+import CreateTaskDrawer from "./CreateTaskDrawer"
 import TaskCard from "./TaskCard"
 import ConfirmDialog from "./ConfirmDialog"
 import CompletionBurst from "./CompletionBurst"
@@ -78,17 +79,12 @@ export default function DashProjects({
   onProjectModalStateChange
 }: DashProjectsProps) {
   const { userDoc } = useUser()
+  const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
   const {
     projects,
     loading,
-    createProject,
-    setActiveProject,
-    updateProject,
-    deleteProject
+    setActiveProject
   } = useProjects(userDoc?.activeWorkspaceId)
-
-  // Project modal local state (name input)
-  const [projectName, setProjectName] = useState("")
 
   // Task modal state
   const [taskModalOpen, setTaskModalOpen] = useState(false)
@@ -361,21 +357,36 @@ export default function DashProjects({
     }
   }, [])
 
-  // Sync activeProjectId with userDoc on mount and when it changes
+  // Sync activeProjectId with backwards-compatible fallback logic
   useEffect(() => {
-    if (userDoc?.activeProjectId) {
-      onActiveProjectIdChange(userDoc.activeProjectId)
-    } else if (projects.length > 0 && !activeProjectId) {
-      // Fallback to first project if no active project
+    if (!userDoc?.uid) return
+
+    // Find the current user's workspace member data
+    const currentMember = members.find((m) => m.userId === userDoc.uid)
+
+    // Try workspace-scoped activeProjectId first (new location), then fall back to global (old location)
+    const candidateProjectId = currentMember?.activeProjectId || userDoc.activeProjectId
+
+    // Validate that the candidate project exists in the current workspace
+    const isValidProject = candidateProjectId && projects.some((p) => p.id === candidateProjectId)
+
+    if (isValidProject) {
+      // Use the valid project
+      onActiveProjectIdChange(candidateProjectId)
+    } else if (projects.length > 0) {
+      // Auto-select first project if candidate is invalid or missing
       onActiveProjectIdChange(projects[0].id)
+    } else {
+      // No projects exist, clear activeProjectId
+      onActiveProjectIdChange(null)
     }
-  }, [userDoc?.activeProjectId, projects, activeProjectId, onActiveProjectIdChange])
+  }, [userDoc?.uid, userDoc?.activeProjectId, members, projects, onActiveProjectIdChange])
 
   const handleProjectSwitch = async (projectId: string) => {
     if (!userDoc?.uid || !userDoc?.activeWorkspaceId) return
     onActiveProjectIdChange(projectId)
     try {
-      await setActiveProject(userDoc.uid, projectId)
+      await setActiveProject(userDoc.activeWorkspaceId, userDoc.uid, projectId)
 
       // Track project switch
       track.projectSwitched(projectId, userDoc.activeWorkspaceId)
@@ -385,105 +396,15 @@ export default function DashProjects({
   }
 
   const openCreateModal = () => {
-    setProjectName("")
     onProjectModalStateChange({ type: "create" })
   }
 
   const openEditModal = (project: { id: string; name: string }) => {
-    setProjectName(project.name)
     onProjectModalStateChange({ type: "edit", project })
   }
 
   const openDeleteModal = (project: { id: string; name: string }) => {
     onProjectModalStateChange({ type: "delete", project })
-  }
-
-  const closeModal = () => {
-    onProjectModalStateChange({ type: null })
-    setProjectName("")
-  }
-
-  const handleCreateProject = async () => {
-    if (!projectName?.trim() || !userDoc?.activeWorkspaceId || !userDoc?.uid) {
-      return
-    }
-
-    try {
-      const newProjectId = await createProject(
-        userDoc.activeWorkspaceId,
-        userDoc.uid,
-        projectName.trim()
-      )
-      onActiveProjectIdChange(newProjectId)
-
-      // Track project creation
-      track.projectCreated(newProjectId, userDoc.activeWorkspaceId)
-
-      closeModal()
-    } catch (error) {
-      console.error("Failed to create project:", error)
-      alert("Failed to create project. Please try again.")
-    }
-  }
-
-  const handleUpdateProject = async () => {
-    if (
-      !projectName?.trim() ||
-      !projectModalState.project ||
-      !userDoc?.activeWorkspaceId
-    ) {
-      return
-    }
-
-    try {
-      await updateProject(userDoc.activeWorkspaceId, projectModalState.project.id, {
-        name: projectName.trim()
-      })
-
-      // Track project update
-      track.projectUpdated(projectModalState.project.id, userDoc.activeWorkspaceId)
-
-      closeModal()
-    } catch (error) {
-      console.error("Failed to update project:", error)
-      alert("Failed to update project. Please try again.")
-    }
-  }
-
-  const handleDeleteProject = async () => {
-    if (!projectModalState.project || !userDoc?.activeWorkspaceId) {
-      return
-    }
-
-    try {
-      await deleteProject(userDoc.activeWorkspaceId, projectModalState.project.id)
-
-      // Track project deletion
-      track.projectDeleted(projectModalState.project.id, userDoc.activeWorkspaceId)
-
-      // If deleting the active project, switch to another one or clear if it's the last project
-      if (activeProjectId === projectModalState.project.id) {
-        if (projects.length > 1) {
-          // Switch to another project
-          const nextProject = projects.find((p) => p.id !== projectModalState.project.id)
-          if (nextProject && userDoc?.uid) {
-            await setActiveProject(userDoc.uid, nextProject.id)
-            onActiveProjectIdChange(nextProject.id)
-          }
-        } else {
-          // This was the last project, clear activeProjectId
-          onActiveProjectIdChange(null)
-          if (userDoc?.uid) {
-            await setActiveProject(userDoc.uid, "")
-          }
-        }
-      }
-
-      closeModal()
-    } catch (error) {
-      console.error("Failed to delete project:", error)
-      alert("Failed to delete project. Please try again.")
-    }
   }
 
   // Task handlers
@@ -519,6 +440,9 @@ export default function DashProjects({
       throw new Error("User not authenticated")
     }
 
+    // Auto-assign to creator if no assignees explicitly selected
+    const assignees = data.assignees.length > 0 ? data.assignees : [userDoc.uid]
+
     const taskId = await createTask({
       userId: userDoc.uid,
       title: data.title,
@@ -533,7 +457,7 @@ export default function DashProjects({
       startTime: data.startTime,
       endDate: data.endDate,
       endTime: data.endTime,
-      assignees: data.assignees,
+      assignees: assignees,
       tags: data.tags
     })
 
@@ -544,18 +468,18 @@ export default function DashProjects({
       projectId: activeProjectId,
       status: data.status,
       priority: data.priority,
-      hasAssignees: data.assignees.length > 0,
-      assigneeCount: data.assignees.length,
+      hasAssignees: assignees.length > 0,
+      assigneeCount: assignees.length,
       hasSubtasks: data.subtasks.length > 0,
       hasTags: data.tags.length > 0,
       hasDueDate: !!data.endDate,
       fromView: 'team',
-      creatorIsAssignee: data.assignees.includes(userDoc.uid),
-      hasMultipleAssignees: data.assignees.length > 1
+      creatorIsAssignee: assignees.includes(userDoc.uid),
+      hasMultipleAssignees: assignees.length > 1
     })
 
     // Send assignment notifications if there are assignees
-    if (data.assignees.length > 0) {
+    if (assignees.length > 0) {
       const assignerName = userDoc.displayName || userDoc.email || "Someone"
       const dueDate = data.endDate
         ? data.endDate.toLocaleDateString("en-US", {
@@ -573,7 +497,7 @@ export default function DashProjects({
         priority: data.priority,
         dueDate,
         notificationType: "assigned",
-        recipientUserIds: data.assignees,
+        recipientUserIds: assignees,
         workspaceId: userDoc.activeWorkspaceId,
       }).catch((error) => {
         console.error("Failed to send assignment notifications:", error)
@@ -912,117 +836,8 @@ export default function DashProjects({
 
   return (
     <>
-      {/* Create/Edit Project Modal - Always rendered */}
-      {(projectModalState.type === "create" || projectModalState.type === "edit") && (
-        <div
-          className="fixed inset-0 z-[9999] flex items-center justify-center"
-          role="dialog"
-          aria-modal="true"
-          aria-label={projectModalState.type === "create" ? "Create Project" : "Edit Project"}
-        >
-          {/* Backdrop */}
-          <div
-            onClick={closeModal}
-            className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm animate-[fade-in_var(--motion-d2)_var(--ease-standard)_both]"
-          />
-
-          {/* Modal Panel */}
-          <div className="absolute inset-0 grid place-items-center p-4">
-            <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-[0_10px_24px_rgba(0,0,0,0.10)] animate-[scale-in_var(--motion-d3)_var(--ease-standard)_both]">
-              {/* Header */}
-              <div className="p-5 pb-4 flex items-start justify-between border-b border-slate-200">
-                <div className="min-w-0">
-                  <h2 className="text-xl font-semibold text-slate-900">
-                    {projectModalState.type === "create" ? "Create Project" : "Edit Project"}
-                  </h2>
-                  <p className="text-sm text-slate-600 mt-1">
-                    {projectModalState.type === "create"
-                      ? "Create a new project to organize your tasks"
-                      : "Update your project name"}
-                  </p>
-                </div>
-                <button
-                  className="grid place-items-center size-9 rounded-xl border border-slate-200 bg-white text-slate-700 shadow-sm hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-400 transition-colors duration-[120ms]"
-                  aria-label="Close"
-                  onClick={closeModal}
-                >
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                    <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-                  </svg>
-                </button>
-              </div>
-
-              {/* Body */}
-              <div className="px-5 py-4">
-                <label htmlFor="project-name" className="text-sm font-medium text-slate-900">
-                  Project Name <span className="text-rose-500">*</span>
-                </label>
-                <div className="mt-2">
-                  <input
-                    id="project-name"
-                    type="text"
-                    value={projectName}
-                    onChange={(e) => setProjectName(e.target.value)}
-                    placeholder="Enter project name"
-                    maxLength={60}
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400 transition-all duration-[120ms]"
-                    autoFocus
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && projectName.trim()) {
-                        projectModalState.type === "create"
-                          ? handleCreateProject()
-                          : handleUpdateProject()
-                      }
-                      if (e.key === "Escape") {
-                        closeModal()
-                      }
-                    }}
-                  />
-                </div>
-              </div>
-
-              {/* Footer */}
-              <div className="p-5 pt-3 flex items-center justify-end gap-2 border-t border-slate-200">
-                <button
-                  onClick={closeModal}
-                  className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-400 transition-colors duration-[120ms]"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={
-                    projectModalState.type === "create"
-                      ? handleCreateProject
-                      : handleUpdateProject
-                  }
-                  disabled={!projectName.trim()}
-                  className={`rounded-xl px-4 py-2 text-sm font-medium shadow focus:outline-none focus:ring-2 focus:ring-offset-2 transition-all duration-[120ms] ${
-                    projectName.trim()
-                      ? "bg-indigo-600 text-white hover:bg-indigo-500 focus:ring-indigo-400 active:scale-[0.98]"
-                      : "bg-slate-200 text-slate-500 cursor-not-allowed"
-                  }`}
-                >
-                  {projectModalState.type === "create" ? "Create Project" : "Save Changes"}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Delete Confirmation Dialog - Always rendered */}
-      <ConfirmDialog
-        open={projectModalState.type === "delete"}
-        onClose={closeModal}
-        onConfirm={handleDeleteProject}
-        title="Delete project"
-        entityName={projectModalState.project?.name}
-        description="All tasks in this project will also be deleted. This action can't be undone."
-        confirmText="Delete"
-      />
-
-      {/* Task Creation/Edit Modal - Always rendered */}
-      <CreateTaskModal
+      {/* Task Creation/Edit Drawer - Always rendered */}
+      <CreateTaskDrawer
         open={taskModalOpen}
         status={taskModalStatus}
         task={selectedTask}

@@ -23,7 +23,7 @@ import {
   logInviteFailure
 } from "~/utils/db"
 
-import { getInviteContext, clearInviteContext } from "~/utils/inviteContext"
+import { getInviteContext, clearInviteContext, clearRedirectCompleted } from "~/utils/inviteContext"
 
 import {db, auth, app} from "~/utils/firebase"
 import { track } from "~/utils/analytics"
@@ -120,6 +120,15 @@ export function useAuth(): UseAuthReturn {
                 }
 
                 await clearInviteContext() // success → forget the context
+
+                // Clear URL hash params to prevent re-capture on logout/login
+                const hash = window.location.hash || ""
+                const qIndex = hash.indexOf("?")
+                if (qIndex >= 0) {
+                  const baseHash = hash.slice(0, qIndex) // Keep "#polartask"
+                  window.location.hash = baseHash
+                  console.log("[PolarTask] useAuth: Cleared URL hash params after successful claim")
+                }
               } else {
                 // 3b) Show a single failure and log it
                   const failure: InviteFailure = {
@@ -202,6 +211,8 @@ export function useAuth(): UseAuthReturn {
   const softLogOut = useCallback(async () => {
     setError(null)
     await signOut(auth)
+    // Clear redirect flag so user can navigate freely on re-login
+    await clearRedirectCompleted()
   }, [])
 
   const clearInviteFailures = useCallback(() => setInviteFailures([]), [])

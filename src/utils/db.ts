@@ -465,6 +465,39 @@ export async function setActiveWorkspaceForUser(
   await setDoc(doc(db, "users", uid), patch, { merge: true })
 }
 
+/**
+ * Sets the active project for a workspace member (workspace-scoped).
+ * Implements dual-write strategy for backwards compatibility:
+ * - Writes to workspaces/{workspaceId}/members/{userId} (new, workspace-scoped)
+ * - Also writes to users/{uid} (old, global - for backwards compatibility)
+ */
+export async function setActiveProjectForWorkspaceMember(
+  db: Firestore,
+  workspaceId: string,
+  userId: string,
+  projectId: string | null
+): Promise<void> {
+  // Write to workspace-scoped location (new)
+  await setDoc(
+    doc(db, `workspaces/${workspaceId}/members`, userId),
+    {
+      activeProjectId: projectId,
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  )
+
+  // Also write to global location (old, for backwards compatibility)
+  await setDoc(
+    doc(db, "users", userId),
+    {
+      activeProjectId: projectId,
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  )
+}
+
 // -----------------
 // Projects
 // -----------------
@@ -498,7 +531,18 @@ export async function createProject(
     updatedAt: serverTimestamp()
   })
 
-  // Set as active project for the user
+  // Set as active project for the user (dual-write for backwards compatibility)
+  // Write to workspace-scoped location (new)
+  batch.set(
+    doc(db, `workspaces/${workspaceId}/members`, userId),
+    {
+      activeProjectId: projectId,
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  )
+
+  // Also write to global location (old, for backwards compatibility)
   batch.set(
     doc(db, "users", userId),
     {
@@ -660,6 +704,9 @@ export async function createTask(
     captureContext
   } = args
 
+  // Auto-assign to creator if no assignees specified
+  const finalAssignees = assignees.length > 0 ? assignees : [userId]
+
   // Get max order for the status column
   const tasksRef = collection(
     db,
@@ -689,7 +736,7 @@ export async function createTask(
     startTime,
     endDate,
     endTime,
-    assignees,
+    assignees: finalAssignees,
     tags,
     subtasks,
     links,
@@ -766,6 +813,61 @@ export async function moveTask(
   }
 
   await updateTask(db, workspaceId, projectId, taskId, updates)
+}
+
+/**
+ * Move a task from one project to another within the same workspace
+ */
+export async function moveTaskToProject(
+  db: Firestore,
+  workspaceId: string,
+  sourceProjectId: string,
+  targetProjectId: string,
+  taskId: string
+): Promise<string> {
+  return await runTransaction(db, async (transaction) => {
+    // Get the source task
+    const sourceTaskRef = doc(
+      db,
+      `workspaces/${workspaceId}/projects/${sourceProjectId}/tasks/${taskId}`
+    )
+    const sourceTaskSnap = await transaction.get(sourceTaskRef)
+
+    if (!sourceTaskSnap.exists()) {
+      throw new Error("Task not found")
+    }
+
+    const sourceTaskData = sourceTaskSnap.data() as TaskDoc
+
+    // Get max order in target project for the same status
+    const targetTasksRef = collection(
+      db,
+      `workspaces/${workspaceId}/projects/${targetProjectId}/tasks`
+    )
+    const targetTasksQuery = query(targetTasksRef, where("status", "==", sourceTaskData.status))
+    const targetTasksSnap = await getDocs(targetTasksQuery)
+    const maxOrder = targetTasksSnap.docs.reduce((max, doc) => {
+      const order = (doc.data() as any).order ?? 0
+      return order > max ? order : max
+    }, -1)
+
+    // Create new task in target project
+    const newTaskRef = doc(targetTasksRef)
+    const newTaskId = newTaskRef.id
+
+    transaction.set(newTaskRef, {
+      ...sourceTaskData,
+      id: newTaskId,
+      projectId: targetProjectId,
+      order: maxOrder + 1,
+      updatedAt: serverTimestamp()
+    })
+
+    // Delete task from source project
+    transaction.delete(sourceTaskRef)
+
+    return newTaskId
+  })
 }
 
 // -----------------
@@ -875,22 +977,41 @@ export async function claimInviteForContext(
   }
 
   // happy path
-  // Get first available project in workspace to assign new member
+  // Try to use inviter's active project, with graceful fallback to first project
   let targetProjectId: string | null = null
+
+  // Get inviter's active project from invite (optional field)
+  const inviteActiveProjectId = inv.activeProjectId ?? null
 
   const projectsRef = collection(db, `workspaces/${wsId}/projects`)
   const projectsSnapshot = await getDocs(query(projectsRef))
 
   if (!projectsSnapshot.empty) {
-    // Get the first project (could sort by order if needed)
-    const firstProject = projectsSnapshot.docs[0]
-    targetProjectId = firstProject.id
+    // GRACEFUL FALLBACK CHAIN:
+    // 1. Try inviter's active project (if it exists in workspace)
+    if (inviteActiveProjectId) {
+      const projectExists = projectsSnapshot.docs.some(doc => doc.id === inviteActiveProjectId)
+      if (projectExists) {
+        targetProjectId = inviteActiveProjectId
+        console.log(`[PolarTask] claimInvite: Using inviter's active project: ${targetProjectId}`)
+      } else {
+        console.log(`[PolarTask] claimInvite: Inviter's project ${inviteActiveProjectId} not found, falling back to first project`)
+      }
+    }
+
+    // 2. Fall back to first project if inviter's project doesn't exist or wasn't specified
+    if (!targetProjectId) {
+      const firstProject = projectsSnapshot.docs[0]
+      targetProjectId = firstProject.id
+      console.log(`[PolarTask] claimInvite: Using first available project: ${targetProjectId}`)
+    }
   }
 
   const batch = writeBatch(db)
   batch.set(doc(db, `workspaces/${wsId}/members/${user.uid}`), {
     userId: user.uid,
     role,
+    activeProjectId: targetProjectId, // Workspace-scoped active project
     joinedAt: serverTimestamp()
   })
   batch.set(flatRef, {
@@ -1026,6 +1147,7 @@ type CreateInviteArgs = {
   inviterName?: string | null
   inviterEmail?: string | null
   inviterUserId: string
+  activeProjectId?: string | null
   email: string
   role?: "member" | "admin"
 }
@@ -1038,6 +1160,7 @@ export async function createInviteInDb({
   inviterName = null,
   inviterEmail = null,
   inviterUserId,
+  activeProjectId = null,
   email,
   role = "member"
 }: CreateInviteArgs) {
@@ -1059,6 +1182,7 @@ export async function createInviteInDb({
     workspaceName,
     inviterName,
     inviterEmail,
+    activeProjectId, // Store inviter's active project for UX context
     email: normEmail(email), // Normalize email for consistency
     role,
     status: "pending",

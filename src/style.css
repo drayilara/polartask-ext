@@ -2,6 +2,31 @@
 @tailwind components;
 @tailwind utilities;
 
+@layer base {
+  :host {
+    --background: 0 0% 100%;
+    --foreground: 222.2 84% 4.9%;
+    --card: 0 0% 100%;
+    --card-foreground: 222.2 84% 4.9%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 222.2 84% 4.9%;
+    --primary: 222.2 47.4% 11.2%;
+    --primary-foreground: 210 40% 98%;
+    --secondary: 210 40% 96.1%;
+    --secondary-foreground: 222.2 47.4% 11.2%;
+    --muted: 210 40% 96.1%;
+    --muted-foreground: 215.4 16.3% 46.9%;
+    --accent: 210 40% 96.1%;
+    --accent-foreground: 222.2 47.4% 11.2%;
+    --destructive: 0 84.2% 60.2%;
+    --destructive-foreground: 210 40% 98%;
+    --border: 214.3 31.8% 91.4%;
+    --input: 214.3 31.8% 91.4%;
+    --ring: 222.2 84% 4.9%;
+    --radius: 0.5rem;
+  }
+}
+
 /* ========================================
    PolarTask Design System - Motion & Animations
    ======================================== */
@@ -179,6 +204,75 @@
 
 .animate-toast-in {
   animation: toast-in var(--motion-d2) var(--ease-emphasized) both;
+}
+
+/* Menu entrance animation - slide up with fade */
+@keyframes menu-in {
+  0% {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Menu exit animation - slide down with fade */
+@keyframes menu-out {
+  0% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+/* Menu item stagger animation */
+@keyframes menu-item-in {
+  0% {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-menu-in {
+  animation: menu-in var(--motion-d2) var(--ease-standard) both;
+}
+
+.animate-menu-out {
+  animation: menu-out var(--motion-d1) var(--ease-standard) both;
+}
+
+.animate-menu-item-in {
+  animation: menu-item-in var(--motion-d2) var(--ease-standard) both;
+}
+
+/* Stagger delays for menu items (scalable up to 5 items) */
+.animate-menu-item-in:nth-child(1) {
+  animation-delay: 0ms;
+}
+
+.animate-menu-item-in:nth-child(2) {
+  animation-delay: 40ms;
+}
+
+.animate-menu-item-in:nth-child(3) {
+  animation-delay: 80ms;
+}
+
+.animate-menu-item-in:nth-child(4) {
+  animation-delay: 120ms;
+}
+
+.animate-menu-item-in:nth-child(5) {
+  animation-delay: 160ms;
 }
 
 /* Reduced Motion Support */

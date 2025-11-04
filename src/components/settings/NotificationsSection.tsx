@@ -1,5 +1,4 @@
-import { useState, useEffect, useMemo, useId, useRef } from "react"
-import { Disclosure } from "@headlessui/react"
+import { useState, useEffect, useMemo, useId } from "react"
 import { doc, setDoc, serverTimestamp } from "firebase/firestore"
 import { db } from "~/utils/firebase"
 import { useUser } from "~/hooks/useUser"
@@ -19,8 +18,6 @@ type EmailNotificationPreferences = {
 export default function NotificationsSection() {
   const { userDoc } = useUser()
   const { showToast } = useToast()
-  const sectionRef = useRef<HTMLDivElement>(null)
-  const [isOpen, setIsOpen] = useState(false)
 
   const [preferences, setPreferences] = useState<EmailNotificationPreferences>({
     enabled: true,
@@ -41,18 +38,6 @@ export default function NotificationsSection() {
       setPreferences(userDoc.notifications.email)
     }
   }, [userDoc])
-
-  // Scroll into view when accordion opens
-  useEffect(() => {
-    if (isOpen && sectionRef.current) {
-      setTimeout(() => {
-        sectionRef.current?.scrollIntoView({
-          behavior: "smooth",
-          block: "nearest"
-        })
-      }, 100)
-    }
-  }, [isOpen])
 
   // Debounced save function
   const saveTimeout = useMemo(() => {
@@ -164,99 +149,69 @@ export default function NotificationsSection() {
   ]
 
   return (
-    <Disclosure defaultOpen={false}>
-      {({ open }) => {
-        // Sync open state
-        if (open !== isOpen) {
-          setIsOpen(open)
-        }
+    <div className="rounded-2xl border border-slate-200 bg-white p-6">
+      {/* Header */}
+      <h4 className="text-sm font-semibold text-slate-900 mb-1">Email Notifications</h4>
+      <p className="text-xs text-slate-500 mb-4">Choose which events trigger email notifications</p>
 
-        return (
-          <div ref={sectionRef} className="border-b border-slate-200">
-            <Disclosure.Button className="flex justify-between items-center w-full px-4 py-3 text-left">
-              <span className="text-sm font-semibold text-slate-900">Notifications</span>
-              <svg
-                className={`w-4 h-4 text-slate-500 transition-transform ${open ? "rotate-180" : ""}`}
-                style={{
-                  transitionDuration: "var(--motion-d1)",
-                  transitionTimingFunction: "var(--ease-standard)"
-                }}
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-                strokeWidth={2}
-              >
-                <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
-              </svg>
-            </Disclosure.Button>
-
-          <Disclosure.Panel className="p-4">
-            {/* Simplified header */}
-            <h4 className="text-sm font-semibold text-slate-900 mb-1">Email Notifications</h4>
-            <p className="text-xs text-slate-500 mb-3">Choose which events trigger email notifications</p>
-
-            {/* Single unified list with dividers */}
-            <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
-              {/* Global Toggle as first item - highlighted with indigo background */}
-              <li className="flex items-center justify-between px-3 py-3 first:rounded-t-xl bg-indigo-50 border-b border-indigo-100">
-                <div className="min-w-0">
-                  <label className="text-sm font-medium text-indigo-900 cursor-pointer">
-                    Enable all notifications
-                  </label>
-                  <p className="text-xs text-indigo-700">
-                    {preferences.enabled ? "Notifications are enabled" : "All notifications are disabled"}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2 flex-shrink-0">
-                  {saving === "enabled" && (
-                    <svg
-                      className="animate-spin h-4 w-4 text-indigo-600"
-                      xmlns="http://www.w3.org/2000/svg"
-                      fill="none"
-                      viewBox="0 0 24 24"
-                    >
-                      <circle
-                        className="opacity-25"
-                        cx="12"
-                        cy="12"
-                        r="10"
-                        stroke="currentColor"
-                        strokeWidth="4"
-                      />
-                      <path
-                        className="opacity-75"
-                        fill="currentColor"
-                        d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                      />
-                    </svg>
-                  )}
-                  <ToggleSwitch
-                    checked={preferences.enabled}
-                    onChange={(v) => handleToggle("enabled", v)}
-                  />
-                </div>
-              </li>
-
-              {/* All individual toggles */}
-              {notificationGroups.map((group) =>
-                group.items.map((item) => (
-                  <ToggleRow
-                    key={item.key}
-                    label={item.label}
-                    description={item.description}
-                    checked={preferences[item.key]}
-                    onChange={(v) => handleToggle(item.key, v)}
-                    disabled={!preferences.enabled}
-                    saving={saving === item.key}
-                  />
-                ))
-              )}
-            </ul>
-          </Disclosure.Panel>
+      {/* Single unified list with dividers */}
+      <ul className="divide-y divide-slate-100">
+        {/* Global Toggle as first item - highlighted with indigo background */}
+        <li className="flex items-center justify-between py-3 bg-indigo-50 rounded-lg mb-3 px-3">
+          <div className="min-w-0">
+            <label className="text-sm font-medium text-indigo-900 cursor-pointer">
+              Enable all notifications
+            </label>
+            <p className="text-xs text-indigo-700">
+              {preferences.enabled ? "Notifications are enabled" : "All notifications are disabled"}
+            </p>
           </div>
-        )
-      }}
-    </Disclosure>
+          <div className="flex items-center gap-2 flex-shrink-0">
+            {saving === "enabled" && (
+              <svg
+                className="animate-spin h-4 w-4 text-indigo-600"
+                xmlns="http://www.w3.org/2000/svg"
+                fill="none"
+                viewBox="0 0 24 24"
+              >
+                <circle
+                  className="opacity-25"
+                  cx="12"
+                  cy="12"
+                  r="10"
+                  stroke="currentColor"
+                  strokeWidth="4"
+                />
+                <path
+                  className="opacity-75"
+                  fill="currentColor"
+                  d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+                />
+              </svg>
+            )}
+            <ToggleSwitch
+              checked={preferences.enabled}
+              onChange={(v) => handleToggle("enabled", v)}
+            />
+          </div>
+        </li>
+
+        {/* All individual toggles */}
+        {notificationGroups.map((group) =>
+          group.items.map((item) => (
+            <ToggleRow
+              key={item.key}
+              label={item.label}
+              description={item.description}
+              checked={preferences[item.key]}
+              onChange={(v) => handleToggle(item.key, v)}
+              disabled={!preferences.enabled}
+              saving={saving === item.key}
+            />
+          ))
+        )}
+      </ul>
+    </div>
   )
 }
 
@@ -273,7 +228,7 @@ type ToggleRowProps = {
 function ToggleRow({ label, description, checked, onChange, disabled = false, saving = false }: ToggleRowProps) {
   const id = useId()
   return (
-    <li className={`flex items-center justify-between px-3 py-3 last:rounded-b-xl ${disabled ? "opacity-50" : ""}`}>
+    <li className={`flex items-center justify-between py-3 ${disabled ? "opacity-50" : ""}`}>
       <div className="min-w-0">
         <label
           htmlFor={id}

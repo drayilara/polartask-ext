@@ -116,8 +116,8 @@ Built-in help and feedback submission:
 - **Dual Storage**: Saves to Firestore + sends to Slack webhook
 - **Keyboard Shortcuts**: Cmd/Ctrl+Enter to submit, Esc to close
 
-### Settings Management (src/components/SettingsModal.tsx)
-Three-tab settings interface:
+### Settings Management (src/components/SettingsDrawer.tsx)
+Three-section settings interface in a drawer:
 - **Account**: Profile information, avatar upload, account deletion
 - **Workspace**: Workspace name, member management, invite system
 - **Notifications**: Toggle email notifications for assignments, completions, mentions

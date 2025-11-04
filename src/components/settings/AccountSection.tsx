@@ -1,11 +1,10 @@
-import { useState, useMemo } from "react"
-import { doc, setDoc, serverTimestamp, deleteField } from "firebase/firestore"
+import { useState, useMemo, useRef, useEffect } from "react"
+import { doc, setDoc, serverTimestamp } from "firebase/firestore"
 import { db } from "~/utils/firebase"
 import { useUser } from "~/hooks/useUser"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
 import { useImageUpload } from "~/hooks/useImageUpload"
 import { useToast } from "~/hooks/useToast"
-import ConfirmDialog from "../ConfirmDialog"
 
 export default function AccountSection() {
   const { userDoc } = useUser()
@@ -23,11 +22,10 @@ export default function AccountSection() {
   const [newName, setNewName] = useState("")
   const [savingName, setSavingName] = useState(false)
 
-  const [confirmRemovePhoto, setConfirmRemovePhoto] = useState(false)
-  const [removingPhoto, setRemovingPhoto] = useState(false)
+
+  const editNameRef = useRef<HTMLDivElement>(null)
 
   const displayPhoto = userDoc?.customPhotoURL || userDoc?.photoURL
-  const hasCustomPhoto = !!userDoc?.customPhotoURL
 
   const handleEditName = () => {
     setNewName(userDoc?.displayName || "")
@@ -38,6 +36,24 @@ export default function AccountSection() {
     setEditingName(false)
     setNewName("")
   }
+
+  // Click outside to cancel edit - using click event instead of mousedown
+  useEffect(() => {
+    if (!editingName) return
+
+    const handleClickOutside = (event: MouseEvent) => {
+      if (editNameRef.current && !editNameRef.current.contains(event.target as Node)) {
+        handleCancelEditName()
+      }
+    }
+
+    // Use 'click' event instead of 'mousedown' to avoid timing issues with onClick
+    setTimeout(() => {
+      document.addEventListener("click", handleClickOutside)
+    }, 0)
+
+    return () => document.removeEventListener("click", handleClickOutside)
+  }, [editingName])
 
   const handleSaveName = async () => {
     const trimmed = newName.trim()
@@ -112,37 +128,6 @@ export default function AccountSection() {
     e.target.value = ""
   }
 
-  const handleRemovePhoto = async () => {
-    if (!userDoc?.uid) return
-
-    setRemovingPhoto(true)
-
-    try {
-      await setDoc(
-        doc(db, "users", userDoc.uid),
-        {
-          customPhotoURL: deleteField(),
-          updatedAt: serverTimestamp()
-        },
-        { merge: true }
-      )
-
-      showToast({
-        type: "success",
-        message: "Custom photo removed. Using Google photo."
-      })
-
-      setConfirmRemovePhoto(false)
-    } catch (error) {
-      console.error("Failed to remove photo:", error)
-      showToast({
-        type: "error",
-        message: "Failed to remove photo. Please try again."
-      })
-    } finally {
-      setRemovingPhoto(false)
-    }
-  }
 
   return (
     <>
@@ -205,28 +190,12 @@ export default function AccountSection() {
             )}
           </div>
 
-          {/* Remove custom photo button */}
-          {hasCustomPhoto && !uploading && (
-            <button
-              onClick={() => setConfirmRemovePhoto(true)}
-              className="absolute -top-0.5 -right-0.5 w-5 h-5 bg-rose-500 hover:bg-rose-600 text-white rounded-full flex items-center justify-center shadow-lg transition-colors"
-              style={{
-                transitionDuration: "var(--motion-d1)",
-                transitionTimingFunction: "var(--ease-standard)"
-              }}
-              title="Remove custom photo"
-            >
-              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-          )}
         </div>
 
         {/* Name and Email */}
         <div className="flex-1 min-w-0">
           {editingName ? (
-            <div className="flex items-center gap-2">
+            <div ref={editNameRef} className="flex items-center gap-2">
               <input
                 type="text"
                 value={newName}
@@ -286,16 +255,6 @@ export default function AccountSection() {
         </div>
       </div>
 
-      {/* Remove Photo Confirmation Dialog */}
-      <ConfirmDialog
-        open={confirmRemovePhoto}
-        onClose={() => setConfirmRemovePhoto(false)}
-        onConfirm={handleRemovePhoto}
-        title="Remove custom photo?"
-        description="Your Google profile photo will be used instead."
-        confirmText={removingPhoto ? "Removing..." : "Remove Photo"}
-        danger={true}
-      />
     </>
   )
 }

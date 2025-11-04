@@ -219,12 +219,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
 // Handle extension install
 chrome.runtime.onInstalled.addListener((details) => {
-  // On first install, open Gmail with PolarTask and set flag
+  // On first install, open Gmail with PolarTask
   if (details.reason === "install") {
     console.log("[BG] First-time install detected, opening PolarTask in Gmail")
 
-    // Set flag for first-time user modal
-    chrome.storage.local.set({ firstTimeInstall: true })
+    // Note: We don't set firstTimeInstall flag here. The absence of the flag (undefined)
+    // indicates a first-time user. The flag is set to false when user dismisses the modal.
 
     // Open Gmail with query param (Gmail strips hash during init, so we use query param
     // and let content script navigate to #polartask after Gmail loads)

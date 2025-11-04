@@ -11,6 +11,7 @@ import { useCaptureInvite } from "~/hooks/useInviteCapture"
 import { useGmailCapture } from "~/hooks/useGmailCapture"
 import { useAuth } from "~/hooks/useAuth"
 import { useFirstTimeInstallRedirect } from "~/hooks/useFirstTimeInstallRedirect"
+import { useInviteRedirect } from "~/hooks/useInviteRedirect"
 import { AppProvider } from "~/context/AppContext"
 import { ToastProvider } from "~/context/ToastContext"
 import ToastContainer from "~/components/Toast"
@@ -33,14 +34,16 @@ export const config = {
 function PolarHashCanvas() {
   const active = useHashRoute()
   const canvasRef = useRef<HTMLDivElement | null>(null)
-  const render = useCallback(() => (
-    <ToastProvider>
-      <ErrorBoundary>
-        <Canvas canvasRef={canvasRef} />
-      </ErrorBoundary>
-      <ToastContainer />
-    </ToastProvider>
-  ), [])
+  const render = useCallback(() => {
+    return (
+      <ToastProvider>
+        <ErrorBoundary>
+          <Canvas canvasRef={canvasRef} />
+        </ErrorBoundary>
+        <ToastContainer />
+      </ToastProvider>
+    )
+  }, [])
   useGmailMount(active, render)
   return null
 }
@@ -67,6 +70,7 @@ export default function Main() {
   useCaptureInvite()
   useGmailCapture(handleCaptureEmail, isAuthenticated)
   useFirstTimeInstallRedirect()
+  useInviteRedirect()
 
   if (FEATURE_HASH_ROUTING) {
     return (

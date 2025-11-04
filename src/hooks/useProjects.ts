@@ -10,7 +10,7 @@ import {
 import { db } from "~/utils/firebase"
 import {
   createProject as createProjectDb,
-  setActiveProject as setActiveProjectDb,
+  setActiveProjectForWorkspaceMember,
   updateProject as updateProjectDb,
   deleteProject as deleteProjectDb,
   type ProjectDoc
@@ -21,7 +21,7 @@ export type UseProjectsReturn = {
   loading: boolean
   error: string | null
   createProject: (workspaceId: string, userId: string, name: string) => Promise<string>
-  setActiveProject: (userId: string, projectId: string) => Promise<void>
+  setActiveProject: (workspaceId: string, userId: string, projectId: string) => Promise<void>
   updateProject: (workspaceId: string, projectId: string, updates: { name?: string }) => Promise<void>
   deleteProject: (workspaceId: string, projectId: string) => Promise<void>
 }
@@ -86,9 +86,9 @@ export function useProjects(workspaceId: string | null | undefined): UseProjects
   )
 
   const setActiveProject = useCallback(
-    async (userId: string, projectId: string): Promise<void> => {
+    async (workspaceId: string, userId: string, projectId: string): Promise<void> => {
       try {
-        await setActiveProjectDb(db, userId, projectId)
+        await setActiveProjectForWorkspaceMember(db, workspaceId, userId, projectId)
       } catch (err: any) {
         setError(err?.message ?? String(err))
         throw err

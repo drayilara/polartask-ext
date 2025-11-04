@@ -6,7 +6,7 @@ import { useProjects } from "~/hooks/useProjects"
 import { useTasks } from "~/hooks/useTasks"
 import type { UseTaskFiltersReturn } from "~/hooks/useTaskFilters"
 import TaskCard from "./TaskCard"
-import CreateTaskModal from "./CreateTaskModal"
+import CreateTaskDrawer from "./CreateTaskDrawer"
 import ConfirmDialog from "./ConfirmDialog"
 import type { TaskDoc, TaskStatus } from "~/utils/db"
 import {
@@ -21,6 +21,24 @@ import { updateTask as updateTaskDb, createTask as createTaskDb } from "~/utils/
 import { db } from "~/utils/firebase"
 
 type SectionKey = "all" | "overdue" | "today" | "upcoming" | "later" | "noDate"
+
+/**
+ * Determines the intelligent default tab based on task counts.
+ * Priority: Today > Overdue > Upcoming > All
+ */
+function getIntelligentDefaultTab(sectionCounts: Record<SectionKey, number>): SectionKey {
+  // 1. Try "Today" first
+  if (sectionCounts.today > 0) return "today"
+
+  // 2. Else try "Overdue"
+  if (sectionCounts.overdue > 0) return "overdue"
+
+  // 3. Else try "Upcoming"
+  if (sectionCounts.upcoming > 0) return "upcoming"
+
+  // 4. Else default to "All"
+  return "all"
+}
 
 type DateSection = {
   key: SectionKey
@@ -66,12 +84,18 @@ type MyTasksViewProps = {
   filterControls: UseTaskFiltersReturn
   onTaskCountsChange: (counts: { total: number; filtered: number }) => void
   onAvailableTagsChange: (tags: string[]) => void
+  projectModalState: { type: "create" | "edit" | "delete" | null; project?: { id: string; name: string } }
+  onProjectModalStateChange: (state: { type: "create" | "edit" | "delete" | null; project?: { id: string; name: string } }) => void
+  lastCreatedProjectId: string | null
 }
 
 export default function MyTasksView({
   filterControls,
   onTaskCountsChange,
-  onAvailableTagsChange
+  onAvailableTagsChange,
+  projectModalState,
+  onProjectModalStateChange,
+  lastCreatedProjectId
 }: MyTasksViewProps) {
   const { userDoc } = useUser()
   const [showCompleted, setShowCompleted] = useState(false)
@@ -84,7 +108,7 @@ export default function MyTasksView({
   const { projects } = useProjects(userDoc?.activeWorkspaceId)
 
   // V2 State
-  const [selectedSection, setSelectedSection] = useState<SectionKey>("today")
+  const [userSelectedSection, setUserSelectedSection] = useState<SectionKey | null>(null)
   const [showOnlyMine, setShowOnlyMine] = useState(false)
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null)
 
@@ -171,6 +195,17 @@ export default function MyTasksView({
     }
   }, [tasksByDate, filterControls, userDoc?.uid, showOnlyMine, selectedProjectId])
 
+  // Compute the effective selected section: user's manual selection OR intelligent default
+  const effectiveSelectedSection = useMemo(() => {
+    // If user has manually selected a tab, use that
+    if (userSelectedSection !== null) {
+      return userSelectedSection
+    }
+
+    // Otherwise, use intelligent default based on task counts
+    return getIntelligentDefaultTab(sectionCounts)
+  }, [userSelectedSection, sectionCounts])
+
   // Update counts and tags
   useEffect(() => {
     onTaskCountsChange({ total: allTasks.length, filtered: filteredTaskCount })
@@ -186,6 +221,7 @@ export default function MyTasksView({
   const [taskModalOpen, setTaskModalOpen] = useState(false)
   const [taskModalStatus, setTaskModalStatus] = useState<TaskStatus>("not_started")
   const [selectedTask, setSelectedTask] = useState<TaskDoc | null>(null)
+  const [drawerVisibility, setDrawerVisibility] = useState(true)
 
   // Delete confirmation modal state
   const [deleteModalOpen, setDeleteModalOpen] = useState(false)
@@ -197,6 +233,25 @@ export default function MyTasksView({
     userDoc?.activeWorkspaceId,
     selectedTask?.projectId || taskToDelete?.projectId || null
   )
+
+  // Drawer/Modal coordination: Hide drawer when project modal opens, show when it closes
+  useEffect(() => {
+    if (projectModalState.type === "create" && taskModalOpen) {
+      // Hide drawer (but keep it mounted)
+      setDrawerVisibility(false)
+    } else if (projectModalState.type === null && !drawerVisibility) {
+      // Show drawer again when modal closes
+      setDrawerVisibility(true)
+    }
+  }, [projectModalState.type, taskModalOpen, drawerVisibility])
+
+  // Handle newly created project
+  useEffect(() => {
+    if (lastCreatedProjectId && !drawerVisibility) {
+      // Project was successfully created - update selection
+      setSelectedProjectId(lastCreatedProjectId)
+    }
+  }, [lastCreatedProjectId, drawerVisibility])
 
   const handleOpenTaskModal = () => {
     setSelectedTask(null)
@@ -551,7 +606,7 @@ export default function MyTasksView({
     { key: "noDate", ...sectionConfig.noDate }
   ]
 
-  const selectedSectionTasks = selectedSection === "all"
+  const selectedSectionTasks = effectiveSelectedSection === "all"
     ? [
         ...filteredTasksByDate.overdue,
         ...filteredTasksByDate.today,
@@ -559,14 +614,15 @@ export default function MyTasksView({
         ...filteredTasksByDate.later,
         ...filteredTasksByDate.noDate
       ]
-    : filteredTasksByDate[selectedSection]
-  const selectedSectionInfo = sectionConfig[selectedSection]
+    : filteredTasksByDate[effectiveSelectedSection]
+  const selectedSectionInfo = sectionConfig[effectiveSelectedSection]
 
   return (
     <main className="flex-1 overflow-hidden flex flex-col h-full bg-slate-50">
-      {/* Task Creation/Edit Modal */}
-      <CreateTaskModal
+      {/* Task Creation/Edit Drawer */}
+      <CreateTaskDrawer
         open={taskModalOpen}
+        visible={drawerVisibility}
         status={taskModalStatus}
         task={selectedTask}
         projects={projects}
@@ -577,6 +633,9 @@ export default function MyTasksView({
         }}
         onCreate={handleCreateTask}
         onUpdate={handleUpdateTask}
+        onCreateProject={() => {
+          onProjectModalStateChange({ type: "create" })
+        }}
       />
 
       {/* Delete Confirmation Dialog */}
@@ -603,9 +662,9 @@ export default function MyTasksView({
               {sections.map((section) => (
                 <li key={section.key}>
                   <button
-                    onClick={() => setSelectedSection(section.key)}
+                    onClick={() => setUserSelectedSection(section.key)}
                     className={`w-full flex items-center justify-between rounded-xl px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400 transition-colors duration-[120ms] ${
-                      selectedSection === section.key
+                      effectiveSelectedSection === section.key
                         ? "bg-indigo-50 text-indigo-700"
                         : "text-slate-700 hover:bg-slate-50"
                     }`}

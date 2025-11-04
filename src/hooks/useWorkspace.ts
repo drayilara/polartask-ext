@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { doc, getDoc } from "firebase/firestore"
+import { doc, onSnapshot } from "firebase/firestore"
 import { db } from "~/utils/firebase"
 
 export type WorkspaceDoc = {
@@ -31,19 +31,28 @@ export function useWorkspace(workspaceId: string | null | undefined): UseWorkspa
     }
 
     setLoading(true)
-    getDoc(doc(db, "workspaces", workspaceId))
-      .then((snap) => {
+
+    // Set up real-time listener
+    const unsubscribe = onSnapshot(
+      doc(db, "workspaces", workspaceId),
+      (snap) => {
         if (snap.exists()) {
           setWorkspace({ id: snap.id, ...snap.data() } as WorkspaceDoc)
+          setError(null)
         } else {
           setWorkspace(null)
           setError("Workspace not found")
         }
-      })
-      .catch((e: any) => {
+        setLoading(false)
+      },
+      (e) => {
         setError(e?.message ?? String(e))
-      })
-      .finally(() => setLoading(false))
+        setLoading(false)
+      }
+    )
+
+    // Cleanup listener on unmount or workspaceId change
+    return () => unsubscribe()
   }, [workspaceId])
 
   return { workspace, loading, error }

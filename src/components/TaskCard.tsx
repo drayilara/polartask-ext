@@ -1,7 +1,21 @@
 // TaskCard.tsx
-import { Menu, MenuButton, MenuItem, MenuItems } from "@headlessui/react"
+import { useState } from "react"
 import { useUser } from "~/hooks/useUser"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
+import { useProjects } from "~/hooks/useProjects"
+import { useToast } from "~/hooks/useToast"
+import { moveTaskToProject } from "~/utils/db"
+import { db } from "~/utils/firebase"
+import { useShadowRoot } from "~/context/ShadowRootContext"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "~/components/ui/dropdown-menu"
 import type { TaskDoc, TaskPriority } from "~/utils/db"
 
 type TaskCardProps = {
@@ -47,7 +61,16 @@ const cardColorStyles: Record<string, string> = {
 export default function TaskCard({ task, onClick, onDelete, onToggleComplete, onPointerDown, cardRef, isDragging = false, projectName }: TaskCardProps) {
   const { userDoc } = useUser()
   const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
+  const { projects } = useProjects(userDoc?.activeWorkspaceId)
+  const { showToast } = useToast()
+  const shadowRoot = useShadowRoot()
   const priorityStyle = priorityStyles[migratePriority(task.priority)]
+
+  // State for controlling "Move to" submenu
+  const [moveToOpen, setMoveToOpen] = useState(false)
+
+  // Filter out current project to get available projects to move to
+  const availableProjects = projects.filter((p) => p.id !== task.projectId)
 
   const style = {
     opacity: isDragging ? 0 : 1 // Completely hide while dragging
@@ -96,6 +119,32 @@ export default function TaskCard({ task, onClick, onDelete, onToggleComplete, on
     }
   }
 
+  const handleMoveToProject = async (targetProjectId: string, targetProjectName: string) => {
+    if (!userDoc?.activeWorkspaceId) return
+
+    try {
+      await moveTaskToProject(
+        db,
+        userDoc.activeWorkspaceId,
+        task.projectId,
+        targetProjectId,
+        task.id
+      )
+      showToast({
+        type: "success",
+        message: `Task moved to ${targetProjectName}`,
+        duration: 3000
+      })
+    } catch (error) {
+      console.error("Failed to move task:", error)
+      showToast({
+        type: "error",
+        message: "Failed to move task. Please try again.",
+        duration: 4000
+      })
+    }
+  }
+
   return (
     <div
       ref={cardRef}
@@ -137,28 +186,61 @@ export default function TaskCard({ task, onClick, onDelete, onToggleComplete, on
         </div>
 
         {/* Vertical Ellipse Menu */}
-        <Menu as="div" className="relative flex-shrink-0" onClick={(e) => e.stopPropagation()}>
-          <MenuButton className="p-1.5 rounded-lg hover:bg-slate-50 transition-colors duration-d1 cursor-pointer">
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            className="p-1.5 rounded-lg hover:bg-slate-50 transition-colors duration-d1 cursor-pointer outline-none"
+            onClick={(e) => e.stopPropagation()}
+          >
             <svg className="w-4 h-4 text-slate-500" fill="currentColor" viewBox="0 0 16 16">
               <circle cx="8" cy="3" r="1.5" />
               <circle cx="8" cy="8" r="1.5" />
               <circle cx="8" cy="13" r="1.5" />
             </svg>
-          </MenuButton>
-          <MenuItems className="absolute right-0 mt-1 w-32 bg-white rounded-xl shadow-elev-2 border border-slate-200 py-1 z-10">
-            <MenuItem>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onDelete(task)
-                }}
-                className="w-full text-left px-4 py-2 text-sm text-rose-600 hover:bg-slate-50 rounded-lg transition-colors duration-d1"
-              >
-                Delete
-              </button>
-            </MenuItem>
-          </MenuItems>
-        </Menu>
+          </DropdownMenuTrigger>
+
+          <DropdownMenuContent
+            align="end"
+            className="w-40"
+            container={shadowRoot?.querySelector('#pt-shadow-app') as HTMLElement}
+          >
+            {/* Move to submenu - only show if there are other projects */}
+            {availableProjects.length > 0 && (
+              <DropdownMenuSub open={moveToOpen} onOpenChange={setMoveToOpen}>
+                <DropdownMenuSubTrigger className="flex items-center justify-between">
+                  <span>Move to</span>
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent
+                  container={shadowRoot?.querySelector('#pt-shadow-app') as HTMLElement}
+                >
+                  {availableProjects.map((project) => (
+                    <DropdownMenuItem
+                      key={project.id}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        handleMoveToProject(project.id, project.name)
+                      }}
+                      className="cursor-pointer"
+                    >
+                      {project.name}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            )}
+
+            {/* Delete option */}
+            <DropdownMenuItem
+              onMouseEnter={() => setMoveToOpen(false)}
+              onClick={(e) => {
+                e.stopPropagation()
+                onDelete(task)
+              }}
+              className="text-rose-600 focus:text-rose-600 focus:bg-rose-50 data-[highlighted]:bg-rose-50 data-[highlighted]:text-rose-600 cursor-pointer"
+            >
+              Delete
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
 
       {/* Description preview */}

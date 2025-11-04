@@ -1,11 +1,19 @@
+import { Info } from "lucide-react"
 import SearchFilterBar from "./SearchFilterBar"
 import FeedbackDropdown from "./FeedbackDropdown"
 import UserProfileDropdown from "./UserProfileDropdown"
 import ProjectDropdown from "./ProjectDropdown"
 import WorkspaceDropdown from "./WorkspaceDropdown"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "~/components/ui/tooltip"
 import type { UseTaskFiltersReturn } from "~/hooks/useTaskFilters"
 import type { WorkspaceWithRole } from "~/hooks/useWorkspaces"
 import { useWorkspace } from "~/hooks/useWorkspace"
+import { useShadowRoot } from "~/context/ShadowRootContext"
 
 type DashHeaderProps = {
   onInviteMemberClick: () => void
@@ -66,8 +74,12 @@ export default function DashHeader({
   // Get workspace info for My Tasks view
   const { workspace } = useWorkspace(userDoc?.activeWorkspaceId)
 
+  // Get Shadow DOM reference for tooltips
+  const shadowRoot = useShadowRoot()
+
   return (
-    <header className="sticky top-0 z-40 backdrop-blur supports-[backdrop-filter]:bg-white/70 bg-white border-b border-slate-200 overflow-visible">
+    <>
+    <header className="sticky top-0 backdrop-blur supports-[backdrop-filter]:bg-white/70 bg-white border-b border-slate-200 overflow-visible">
       {/* Row 1: Title + Action Bar + Invite */}
       <div className="relative z-20 px-6 py-3 flex items-center gap-3 overflow-x-auto">
         <div className="flex-shrink-0">
@@ -93,6 +105,7 @@ export default function DashHeader({
             onGetHelpClick={onGetHelpClick}
             onGiveFeedbackClick={onGiveFeedbackClick}
           />
+
           {isAdmin && (
             <button
               onClick={onInviteMemberClick}
@@ -110,43 +123,90 @@ export default function DashHeader({
       </div>
 
       {/* Row 2: Workspace + Projects + View Switcher */}
-      <div className="px-6 pb-3 flex items-center gap-3 overflow-visible">
+      <div className="px-6 pb-3 flex items-end gap-4 overflow-visible">
         {/* Only show workspace and project dropdowns in Team view */}
         {viewMode === "team" && (
           <>
-            <WorkspaceDropdown
-              workspaces={workspaces}
-              activeWorkspaceId={activeWorkspaceId}
-              onWorkspaceChange={onWorkspaceChange}
-              onAddWorkspace={onAddWorkspace}
-              onEditWorkspace={onEditWorkspace}
-              onDeleteWorkspace={onDeleteWorkspace}
-            />
-
-            {/* Chevron separator */}
-            <svg
-              className="w-4 h-4 text-slate-400 flex-shrink-0"
-              viewBox="0 0 24 24"
-              fill="none"
-              xmlns="http://www.w3.org/2000/svg"
-            >
-              <path
-                d="M9 6l6 6-6 6"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
+            {/* Workspace Label + Dropdown Column */}
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center gap-1.5">
+                <label className="text-xs font-medium text-slate-600">
+                  Workspace
+                </label>
+                <TooltipProvider>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        className="p-0.5 text-slate-400 hover:text-slate-600 focus:outline-none transition-colors"
+                        aria-label="Workspace info"
+                      >
+                        <Info className="w-3.5 h-3.5" />
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent
+                      side="top"
+                      sideOffset={6}
+                      container={shadowRoot}
+                      className="bg-slate-900 text-white text-xs rounded-lg shadow-lg border-0 max-w-[200px]"
+                    >
+                      Workspaces organize your team and projects
+                    </TooltipContent>
+                  </Tooltip>
+                </TooltipProvider>
+              </div>
+              <WorkspaceDropdown
+                workspaces={workspaces}
+                activeWorkspaceId={activeWorkspaceId}
+                onWorkspaceChange={onWorkspaceChange}
+                onAddWorkspace={onAddWorkspace}
+                onEditWorkspace={onEditWorkspace}
+                onDeleteWorkspace={onDeleteWorkspace}
               />
-            </svg>
+            </div>
 
-            <ProjectDropdown
-              projects={projects}
-              activeProjectId={activeProjectId}
-              onProjectChange={onProjectChange}
-              onAddProject={onAddProject}
-              onEditProject={onEditProject}
-              onDeleteProject={onDeleteProject}
-            />
+            {/* Slash separator */}
+            <span className="text-slate-400 text-base mb-1.5 flex-shrink-0">
+              /
+            </span>
+
+            {/* Project Label + Dropdown Column */}
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center gap-1.5">
+                <label className="text-xs font-medium text-slate-600">
+                  Project
+                </label>
+                <TooltipProvider>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        className="p-0.5 text-slate-400 hover:text-slate-600 focus:outline-none transition-colors"
+                        aria-label="Project info"
+                      >
+                        <Info className="w-3.5 h-3.5" />
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent
+                      side="top"
+                      sideOffset={6}
+                      container={shadowRoot}
+                      className="bg-slate-900 text-white text-xs rounded-lg shadow-lg border-0 max-w-[200px]"
+                    >
+                      Projects group related tasks within a workspace
+                    </TooltipContent>
+                  </Tooltip>
+                </TooltipProvider>
+              </div>
+              <ProjectDropdown
+                projects={projects}
+                activeProjectId={activeProjectId}
+                onProjectChange={onProjectChange}
+                onAddProject={onAddProject}
+                onEditProject={onEditProject}
+                onDeleteProject={onDeleteProject}
+              />
+            </div>
           </>
         )}
         <div className="ml-auto">
@@ -158,6 +218,7 @@ export default function DashHeader({
         </div>
       </div>
     </header>
+    </>
   )
 }
 
@@ -207,9 +268,9 @@ function ViewSwitcher({ value, onChange, userDoc }: ViewSwitcherProps) {
             value === "my-tasks" ? "text-indigo-700" : "text-slate-600 hover:text-slate-800"
           }`}
         >
-          {userDoc?.photoURL ? (
+          {(userDoc?.customPhotoURL || userDoc?.photoURL) ? (
             <img
-              src={userDoc.photoURL}
+              src={userDoc?.customPhotoURL || userDoc?.photoURL}
               alt="You"
               className="w-[18px] h-[18px] rounded-full"
             />

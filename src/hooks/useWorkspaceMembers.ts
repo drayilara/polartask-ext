@@ -11,6 +11,7 @@ export type WorkspaceMember = {
   email?: string
   photoURL?: string
   customPhotoURL?: string
+  activeProjectId?: string | null // Workspace-scoped active project
 }
 
 export type UseWorkspaceMembersReturn = {
@@ -76,7 +77,8 @@ export function useWorkspaceMembers(
             memberBaseData.set(userId, {
               userId,
               role: data.role,
-              joinedAt: data.joinedAt
+              joinedAt: data.joinedAt,
+              activeProjectId: data.activeProjectId || null
             })
 
             // Set up real-time listener for this user's data if not already set up

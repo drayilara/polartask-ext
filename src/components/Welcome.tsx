@@ -15,9 +15,11 @@ export default function WelcomeScreen({ onSignIn }) {
   }>({ email: null, workspaceName: null })
 
   // Check if this is first-time install
+  // If firstTimeInstall is undefined, user has never seen the modal before
+  // Once dismissed, it's set to false and persists forever
   useEffect(() => {
     chrome.storage.local.get("firstTimeInstall", (result) => {
-      if (result.firstTimeInstall === true) {
+      if (result.firstTimeInstall === undefined) {
         setShowFirstTimeModal(true)
       }
     })

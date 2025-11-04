@@ -36,6 +36,9 @@ export default function JoinWorkspaceModal({
       const result = await claimInviteForContext(db, user, { inviteId, workspaceId })
 
       if (result.ok) {
+        // Clear Chrome storage first
+        await clearInviteContext()
+
         // Clear hash parameters (params are in hash, not query string)
         const hash = window.location.hash || ""
         const qIndex = hash.indexOf("?")
@@ -51,8 +54,8 @@ export default function JoinWorkspaceModal({
           window.location.hash = newQuery ? `${baseHash}?${newQuery}` : baseHash
         }
 
-        // Clear Chrome storage
-        await clearInviteContext()
+        // Wait for hash update to complete before reloading (prevents race condition)
+        await new Promise(resolve => setTimeout(resolve, 100))
 
         // Notify parent of success
         onSuccess(result.workspaceId)

@@ -35,6 +35,7 @@ export function useInvite() {
       inviterName = null,
       inviterEmail = null,
       inviterUserId,
+      activeProjectId = null,
       role,
       items,
     }: {
@@ -43,6 +44,7 @@ export function useInvite() {
       inviterName?: string | null
       inviterEmail?: string | null
       inviterUserId: string
+      activeProjectId?: string | null
       role: "member" | "admin" | string
       items: string[]
     }): Promise<InviteResult> => {
@@ -76,6 +78,7 @@ export function useInvite() {
               inviterName,
               inviterEmail,
               inviterUserId,
+              activeProjectId,
               email,
               role,
             })
@@ -89,6 +92,7 @@ export function useInvite() {
               workspaceName,
               inviterName,
               inviterEmail,
+              activeProjectId,
               role,
             })
           } catch (e: any) {
@@ -146,7 +150,7 @@ export function useInvite() {
                     email: invite.email,
                     ok: false,
                     inviteId: invite.inviteId,
-                    inviteUrl: `https://mail.google.com/mail/u/#polartask?inviteId=${invite.inviteId}&workspaceId=${workspaceId}`,
+                    inviteUrl: `https://mail.google.com/mail/u/#polartask?inviteId=${invite.inviteId}&workspaceId=${workspaceId}&projectId=${invite.activeProjectId || ''}`,
                     error: error.message || "Failed to send invite email.",
                   })
                   console.warn(`[useInvite] ❌ Invite failed for ${invite.email}`, error.message)
@@ -156,7 +160,7 @@ export function useInvite() {
                     ok: true,
                     inviteId: invite.inviteId,
                     emailId,
-                    inviteUrl: `https://mail.google.com/mail/u/#polartask?inviteId=${invite.inviteId}&workspaceId=${workspaceId}`,
+                    inviteUrl: `https://mail.google.com/mail/u/#polartask?inviteId=${invite.inviteId}&workspaceId=${workspaceId}&projectId=${invite.activeProjectId || ''}`,
                   })
                   console.log(`[useInvite] ✅ Invite success for ${invite.email}`)
                 }
@@ -168,7 +172,7 @@ export function useInvite() {
                   email: invite.email,
                   ok: false,
                   inviteId: invite.inviteId,
-                  inviteUrl: `https://mail.google.com/mail/u/#polartask?inviteId=${invite.inviteId}&workspaceId=${workspaceId}`,
+                  inviteUrl: `https://mail.google.com/mail/u/#polartask?inviteId=${invite.inviteId}&workspaceId=${workspaceId}&projectId=${invite.activeProjectId || ''}`,
                   error: resp?.error || "Failed to send batch.",
                 })
               })
@@ -181,7 +185,7 @@ export function useInvite() {
                 email: invite.email,
                 ok: false,
                 inviteId: invite.inviteId,
-                inviteUrl: `https://mail.google.com/mail/u/#polartask?inviteId=${invite.inviteId}&workspaceId=${workspaceId}`,
+                inviteUrl: `https://mail.google.com/mail/u/#polartask?inviteId=${invite.inviteId}&workspaceId=${workspaceId}&projectId=${invite.activeProjectId || ''}`,
                 error: e?.message || "Failed to send batch.",
               })
             })

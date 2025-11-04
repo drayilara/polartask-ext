@@ -163,7 +163,7 @@ export default function SearchFilterBar({
               <Portal>
                 <Menu.Items
                   static
-                  className="w-80 bg-white rounded-2xl shadow-lg border border-slate-200 py-2 max-h-[600px] overflow-y-auto animate-menu-in"
+                  className="w-80 bg-white rounded-2xl shadow-lg border border-slate-200 py-2 max-h-[450px] overflow-y-auto animate-menu-in"
                   style={{
                     position: 'fixed',
                     top: `${position.top}px`,

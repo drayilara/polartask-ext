@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react"
 import ReactDOM from "react-dom/client"
 import cssText from "data-text:~/style.css"
+import { ShadowRootProvider } from "~/context/ShadowRootContext"
 
 async function waitForElement(selector: string, timeoutMs = 8000): Promise<HTMLElement> {
   const hit = document.querySelector(selector) as HTMLElement | null
@@ -90,7 +91,11 @@ export function useGmailMount(active: boolean, render: () => JSX.Element) {
           rootRef.current = ReactDOM.createRoot(mountElRef.current)
         }
         if (!mountElRef.current?.isConnected) return
-        rootRef.current!.render(render())
+        rootRef.current!.render(
+          <ShadowRootProvider value={shadowRootRef.current}>
+            {render()}
+          </ShadowRootProvider>
+        )
 
         // Self-heal if Gmail swaps the pane
         if (!moRef.current) {

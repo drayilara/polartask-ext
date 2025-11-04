@@ -1,9 +1,10 @@
 // src/components/EmailCaptureModal.tsx
 import { useState, useEffect } from "react"
-import Modal from "./Modal"
+import { Drawer } from "./Drawer"
 import { useUser } from "~/hooks/useUser"
 import { useWorkspaces } from "~/hooks/useWorkspaces"
 import { useProjects } from "~/hooks/useProjects"
+import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
 import { createTask } from "~/utils/db"
 import { db } from "~/utils/firebase"
 import { Timestamp } from "firebase/firestore"
@@ -30,7 +31,10 @@ export default function EmailCaptureModal({ email, open, onClose }: EmailCapture
   // Fetch projects for selected workspace
   const { projects } = useProjects(selectedWorkspaceId || null)
 
-  // Initialize with active workspace and email subject when modal opens
+  // Fetch workspace members to get active project
+  const { members } = useWorkspaceMembers(selectedWorkspaceId || null)
+
+  // Initialize with active workspace and email subject when drawer opens
   useEffect(() => {
     if (open && userDoc?.activeWorkspaceId) {
       setSelectedWorkspaceId(userDoc.activeWorkspaceId)
@@ -45,12 +49,24 @@ export default function EmailCaptureModal({ email, open, onClose }: EmailCapture
     setSelectedProjectId("")
   }, [selectedWorkspaceId])
 
-  // Auto-select first project when projects load
+  // Auto-select current user's active project, or first available project
   useEffect(() => {
-    if (projects.length > 0 && !selectedProjectId) {
+    if (projects.length === 0 || selectedProjectId) {
+      return
+    }
+
+    // Find current user's active project from workspace members
+    const currentUserMember = members.find((m) => m.userId === userDoc?.uid)
+    const activeProjectId = currentUserMember?.activeProjectId
+
+    // If user has an active project and it exists in the projects list, select it
+    if (activeProjectId && projects.some((p) => p.id === activeProjectId)) {
+      setSelectedProjectId(activeProjectId)
+    } else {
+      // Otherwise, select the first available project
       setSelectedProjectId(projects[0].id)
     }
-  }, [projects])
+  }, [projects, members, userDoc?.uid, selectedProjectId])
 
   const handleCreate = async () => {
     if (!email || !selectedWorkspaceId || !selectedProjectId || !userDoc || !taskTitle.trim()) {
@@ -114,15 +130,16 @@ export default function EmailCaptureModal({ email, open, onClose }: EmailCapture
   }
 
   return (
-    <Modal open={open} onClose={handleClose} ariaLabel="Create task from email">
-      <div className="flex flex-col max-h-[85vh]">
-        {/* Header */}
-        <div className="px-6 pt-6 pb-4 border-b border-slate-200">
-          <h2 className="text-xl font-semibold text-slate-900">Create Task from Email</h2>
-        </div>
-
-        {/* Content */}
-        <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
+    <Drawer
+      isOpen={open}
+      onClose={handleClose}
+      title="Create Task from Email"
+      onSubmit={handleCreate}
+      submitLabel="Create Task"
+      submitDisabled={!selectedWorkspaceId || !selectedProjectId || !taskTitle.trim()}
+      isSubmitting={isCreating}
+    >
+      <div className="space-y-4">
           {/* Email Preview */}
           <div className="p-4 bg-slate-50 rounded-lg border border-slate-200">
             <div className="flex items-start gap-3">
@@ -267,25 +284,6 @@ export default function EmailCaptureModal({ email, open, onClose }: EmailCapture
             </div>
           </div>
         </div>
-
-        {/* Footer Actions */}
-        <div className="px-6 py-4 border-t border-slate-200 flex gap-3 justify-end">
-          <button
-            onClick={handleClose}
-            disabled={isCreating}
-            className="px-4 py-2 border border-slate-300 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition-colors"
-          >
-            Cancel
-          </button>
-          <button
-            onClick={handleCreate}
-            disabled={!selectedWorkspaceId || !selectedProjectId || !taskTitle.trim() || isCreating}
-            className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-medium hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-          >
-            {isCreating ? "Creating..." : "Create Task"}
-          </button>
-        </div>
-      </div>
-    </Modal>
+    </Drawer>
   )
 }

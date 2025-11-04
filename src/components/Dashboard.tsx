@@ -4,7 +4,7 @@ import DashProjects from "./DashProjects"
 import MyTasksView from "./MyTasksView"
 import Modal from "./Modal"
 import InviteMember from "./InviteMember"
-import SettingsModal from "./SettingsModal"
+import SettingsDrawer from "./SettingsDrawer"
 import GetHelpModal from "./GetHelpModal"
 import GiveFeedbackModal from "./GiveFeedbackModal"
 import ConfirmDialog from "./ConfirmDialog"
@@ -34,7 +34,7 @@ export default function DashboardWrapper() {
   const { hardLogOut } = useAuth()
   const { showToast } = useToast()
   const { workspaces, createWorkspace, updateWorkspace, deleteWorkspace, switchWorkspace } = useWorkspaces(userDoc?.uid)
-  const { projects, setActiveProject } = useProjects(userDoc?.activeWorkspaceId)
+  const { projects, createProject, updateProject, deleteProject, setActiveProject } = useProjects(userDoc?.activeWorkspaceId)
   const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
 
   // Filter controls
@@ -59,6 +59,8 @@ export default function DashboardWrapper() {
   // Project state for header (lifted from DashProjects)
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null)
   const [projectModalState, setProjectModalState] = useState<{ type: "create" | "edit" | "delete" | null; project?: { id: string; name: string } }>({ type: null })
+  const [projectName, setProjectName] = useState("")
+  const [lastCreatedProjectId, setLastCreatedProjectId] = useState<string | null>(null)
 
   // Sync activeWorkspaceId with userDoc on mount
   useEffect(() => {
@@ -119,7 +121,7 @@ export default function DashboardWrapper() {
     if (!userDoc?.uid || !activeWorkspaceId) return
     setActiveProjectId(projectId)
     try {
-      await setActiveProject(userDoc.uid, projectId)
+      await setActiveProject(activeWorkspaceId, userDoc.uid, projectId)
 
       // Track project switch
       track.projectSwitched(projectId, activeWorkspaceId)
@@ -129,10 +131,12 @@ export default function DashboardWrapper() {
   }, [userDoc?.uid, activeWorkspaceId, setActiveProject])
 
   const handleAddProject = useCallback(() => {
+    setProjectName("")
     setProjectModalState({ type: "create" })
   }, [])
 
   const handleEditProject = useCallback((project: { id: string; name: string }) => {
+    setProjectName(project.name)
     setProjectModalState({ type: "edit", project })
   }, [])
 
@@ -278,9 +282,111 @@ export default function DashboardWrapper() {
     }
   }
 
+  // Project modal handlers
+  const closeProjectModal = useCallback(() => {
+    setProjectModalState({ type: null })
+    setProjectName("")
+  }, [])
+
+  const handleCreateProjectConfirm = async () => {
+    if (!projectName?.trim() || !userDoc?.activeWorkspaceId || !userDoc?.uid) {
+      return
+    }
+
+    try {
+      const newProjectId = await createProject(
+        userDoc.activeWorkspaceId,
+        userDoc.uid,
+        projectName.trim()
+      )
+      setActiveProjectId(newProjectId)
+      setLastCreatedProjectId(newProjectId)
+
+      // Track project creation
+      track.projectCreated(newProjectId, userDoc.activeWorkspaceId)
+
+      closeProjectModal()
+    } catch (error) {
+      console.error("Failed to create project:", error)
+      showToast({
+        type: "error",
+        message: "Failed to create project. Please try again.",
+        duration: 5000
+      })
+    }
+  }
+
+  const handleUpdateProjectConfirm = async () => {
+    if (
+      !projectName?.trim() ||
+      !projectModalState.project ||
+      !userDoc?.activeWorkspaceId
+    ) {
+      return
+    }
+
+    try {
+      await updateProject(userDoc.activeWorkspaceId, projectModalState.project.id, {
+        name: projectName.trim()
+      })
+
+      // Track project update
+      track.projectUpdated(projectModalState.project.id, userDoc.activeWorkspaceId)
+
+      closeProjectModal()
+    } catch (error) {
+      console.error("Failed to update project:", error)
+      showToast({
+        type: "error",
+        message: "Failed to update project. Please try again.",
+        duration: 5000
+      })
+    }
+  }
+
+  const handleDeleteProjectConfirm = async () => {
+    if (!projectModalState.project || !userDoc?.activeWorkspaceId) {
+      return
+    }
+
+    try {
+      await deleteProject(userDoc.activeWorkspaceId, projectModalState.project.id)
+
+      // Track project deletion
+      track.projectDeleted(projectModalState.project.id, userDoc.activeWorkspaceId)
+
+      // If deleting the active project, switch to another one or clear if it's the last project
+      if (activeProjectId === projectModalState.project.id) {
+        if (projects.length > 1) {
+          // Switch to another project
+          const nextProject = projects.find((p) => p.id !== projectModalState.project.id)
+          if (nextProject && userDoc?.uid && userDoc?.activeWorkspaceId) {
+            await setActiveProject(userDoc.activeWorkspaceId, userDoc.uid, nextProject.id)
+            setActiveProjectId(nextProject.id)
+          }
+        } else {
+          // This was the last project, clear activeProjectId
+          setActiveProjectId(null)
+          if (userDoc?.uid && userDoc?.activeWorkspaceId) {
+            await setActiveProject(userDoc.activeWorkspaceId, userDoc.uid, null)
+          }
+        }
+      }
+
+      closeProjectModal()
+    } catch (error) {
+      console.error("Failed to delete project:", error)
+      showToast({
+        type: "error",
+        message: "Failed to delete project. Please try again.",
+        duration: 5000
+      })
+    }
+  }
+
   return (
     <ToastProvider>
-      <div className="flex flex-col h-screen w-full bg-slate-50">
+      <div className="flex flex-col h-screen min-w-full bg-slate-50 overflow-x-auto">
         <Modal
           open={inviteModalOpen}
           onClose={() => setInviteModalOpen(false)}
@@ -289,7 +395,7 @@ export default function DashboardWrapper() {
           <InviteMember onClose={() => setInviteModalOpen(false)} />
         </Modal>
 
-        <SettingsModal
+        <SettingsDrawer
           open={settingsModalOpen}
           onClose={() => setSettingsModalOpen(false)}
         />
@@ -413,7 +519,116 @@ export default function DashboardWrapper() {
           confirmText="Delete"
         />
 
-        <div className="flex flex-col flex-1 min-w-[1200px] overflow-hidden">
+        {/* Create/Edit Project Modal */}
+        {(projectModalState.type === "create" || projectModalState.type === "edit") && (
+          <div
+            className="fixed inset-0 z-[9999] flex items-center justify-center"
+            role="dialog"
+            aria-modal="true"
+            aria-label={projectModalState.type === "create" ? "Create Project" : "Edit Project"}
+          >
+            {/* Backdrop */}
+            <div
+              onClick={closeProjectModal}
+              className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm animate-[fade-in_var(--motion-d2)_var(--ease-standard)_both]"
+            />
+
+            {/* Modal Panel */}
+            <div className="absolute inset-0 grid place-items-center p-4">
+              <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-[0_10px_24px_rgba(0,0,0,0.10)] animate-[scale-in_var(--motion-d3)_var(--ease-standard)_both]">
+                {/* Header */}
+                <div className="p-5 pb-4 flex items-start justify-between border-b border-slate-200">
+                  <div className="min-w-0">
+                    <h2 className="text-xl font-semibold text-slate-900">
+                      {projectModalState.type === "create" ? "Create Project" : "Edit Project"}
+                    </h2>
+                    <p className="text-sm text-slate-600 mt-1">
+                      {projectModalState.type === "create"
+                        ? "Create a new project to organize your tasks"
+                        : "Update your project name"}
+                    </p>
+                  </div>
+                  <button
+                    className="grid place-items-center size-9 rounded-xl border border-slate-200 bg-white text-slate-700 shadow-sm hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-400 transition-colors duration-[120ms]"
+                    aria-label="Close"
+                    onClick={closeProjectModal}
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                      <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+                    </svg>
+                  </button>
+                </div>
+
+                {/* Body */}
+                <div className="px-5 py-4">
+                  <label htmlFor="project-name" className="text-sm font-medium text-slate-900">
+                    Project Name <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="mt-2">
+                    <input
+                      id="project-name"
+                      type="text"
+                      value={projectName}
+                      onChange={(e) => setProjectName(e.target.value)}
+                      placeholder="Enter project name"
+                      maxLength={60}
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400 transition-all duration-[120ms]"
+                      autoFocus
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && projectName.trim()) {
+                          projectModalState.type === "create"
+                            ? handleCreateProjectConfirm()
+                            : handleUpdateProjectConfirm()
+                        }
+                        if (e.key === "Escape") {
+                          closeProjectModal()
+                        }
+                      }}
+                    />
+                  </div>
+                </div>
+
+                {/* Footer */}
+                <div className="p-5 pt-3 flex items-center justify-end gap-2 border-t border-slate-200">
+                  <button
+                    onClick={closeProjectModal}
+                    className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-400 transition-colors duration-[120ms]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={
+                      projectModalState.type === "create"
+                        ? handleCreateProjectConfirm
+                        : handleUpdateProjectConfirm
+                    }
+                    disabled={!projectName.trim()}
+                    className={`rounded-xl px-4 py-2 text-sm font-medium shadow focus:outline-none focus:ring-2 focus:ring-offset-2 transition-all duration-[120ms] ${
+                      projectName.trim()
+                        ? "bg-indigo-600 text-white hover:bg-indigo-500 focus:ring-indigo-400 active:scale-[0.98]"
+                        : "bg-slate-200 text-slate-500 cursor-not-allowed"
+                    }`}
+                  >
+                    {projectModalState.type === "create" ? "Create Project" : "Save Changes"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Delete Project Confirmation */}
+        <ConfirmDialog
+          open={projectModalState.type === "delete"}
+          onClose={closeProjectModal}
+          onConfirm={handleDeleteProjectConfirm}
+          title="Delete project"
+          entityName={projectModalState.project?.name}
+          description="All tasks in this project will also be deleted. This action can't be undone."
+          confirmText="Delete"
+        />
+
+        <div className="flex flex-col flex-1 min-w-[1200px] overflow-x-auto">
           <DashHeader
           onInviteMemberClick={handleOpenInviteModal}
           onSettingsClick={handleOpenSettingsModal}
@@ -459,6 +674,9 @@ export default function DashboardWrapper() {
             filterControls={filterControls}
             onTaskCountsChange={handleTaskCountsChange}
             onAvailableTagsChange={handleAvailableTagsChange}
+            projectModalState={projectModalState}
+            onProjectModalStateChange={setProjectModalState}
+            lastCreatedProjectId={lastCreatedProjectId}
           />
         )}
 
