@@ -17,7 +17,7 @@ import {
   detectTaskChanges
 } from "~/utils/taskNotifications"
 import { track } from "~/utils/analytics"
-import { updateTask as updateTaskDb, createTask as createTaskDb } from "~/utils/db"
+import { updateTask as updateTaskDb, createTask as createTaskDb, DEFAULT_STATUSES, type StatusDefinition } from "~/utils/db"
 import { db } from "~/utils/firebase"
 
 type SectionKey = "all" | "overdue" | "today" | "upcoming" | "later" | "noDate"
@@ -87,6 +87,8 @@ type MyTasksViewProps = {
   projectModalState: { type: "create" | "edit" | "delete" | null; project?: { id: string; name: string } }
   onProjectModalStateChange: (state: { type: "create" | "edit" | "delete" | null; project?: { id: string; name: string } }) => void
   lastCreatedProjectId: string | null
+  highlightedTaskId: string | null
+  statuses: StatusDefinition[]
 }
 
 export default function MyTasksView({
@@ -95,22 +97,44 @@ export default function MyTasksView({
   onAvailableTagsChange,
   projectModalState,
   onProjectModalStateChange,
-  lastCreatedProjectId
+  lastCreatedProjectId,
+  highlightedTaskId,
+  statuses
 }: MyTasksViewProps) {
   const { userDoc } = useUser()
-  const [showCompleted, setShowCompleted] = useState(false)
 
   const { tasksByDate, loading, error } = useMyTasks(
     userDoc?.activeWorkspaceId,
-    userDoc?.uid,
-    showCompleted
+    userDoc?.uid
   )
   const { projects } = useProjects(userDoc?.activeWorkspaceId)
+
+  // Helper: Check if a task is complete based on its project's completion statuses
+  const isTaskComplete = useCallback((task: TaskDoc): boolean => {
+    const project = projects.find(p => p.id === task.projectId)
+    const statuses = project?.statuses ?? DEFAULT_STATUSES
+    const completionStatusIds = statuses.filter(s => s.isCompletionState).map(s => s.id)
+    return completionStatusIds.includes(task.status)
+  }, [projects])
+
+  // Get completion status IDs for a specific project
+  const getProjectCompletionStatusIds = useCallback((projectId: string): string[] => {
+    const project = projects.find(p => p.id === projectId)
+    const statuses = project?.statuses ?? DEFAULT_STATUSES
+    return statuses.filter(s => s.isCompletionState).map(s => s.id)
+  }, [projects])
+
+  // Helper: Check if a specific task's project has completion states
+  const taskProjectHasCompletionStates = useCallback((taskProjectId: string): boolean => {
+    const project = projects.find(p => p.id === taskProjectId)
+    if (!project) return false
+    const statuses = project.statuses ?? DEFAULT_STATUSES
+    return statuses.some(s => s.isCompletionState)
+  }, [projects])
 
   // V2 State
   const [userSelectedSection, setUserSelectedSection] = useState<SectionKey | null>(null)
   const [showOnlyMine, setShowOnlyMine] = useState(false)
-  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null)
 
   // Apply filters to tasks
   const { filteredTasksByDate, allTasks, filteredTaskCount, sectionCounts } = useMemo(() => {
@@ -123,18 +147,15 @@ export default function MyTasksView({
     ]
 
     // Apply parent filters first
-    let filtered = filterControls.applyFilters(allTasks, userDoc?.uid)
+    // Note: We pass ["done"] as a fallback for the overdue filter logic, but actual completion
+    // state is determined per-task based on each task's project completion statuses
+    let filtered = filterControls.applyFilters(allTasks, userDoc?.uid, ["done"])
 
     // Apply "Only mine" toggle - show tasks where I am the only assignee
     if (showOnlyMine && userDoc?.uid) {
       filtered = filtered.filter(task =>
         task.assignees.length === 1 && task.assignees[0] === userDoc.uid
       )
-    }
-
-    // Apply project filter
-    if (selectedProjectId) {
-      filtered = filtered.filter(task => task.projectId === selectedProjectId)
     }
 
     // Group back into date sections
@@ -193,7 +214,7 @@ export default function MyTasksView({
       filteredTaskCount: filtered.length,
       sectionCounts
     }
-  }, [tasksByDate, filterControls, userDoc?.uid, showOnlyMine, selectedProjectId])
+  }, [tasksByDate, filterControls, userDoc?.uid, showOnlyMine])
 
   // Compute the effective selected section: user's manual selection OR intelligent default
   const effectiveSelectedSection = useMemo(() => {
@@ -231,7 +252,8 @@ export default function MyTasksView({
   // Create operations call createTaskDb directly with projectId from the form
   const { updateTask, deleteTask: deleteTaskFn } = useTasks(
     userDoc?.activeWorkspaceId,
-    selectedTask?.projectId || taskToDelete?.projectId || null
+    selectedTask?.projectId || taskToDelete?.projectId || null,
+    DEFAULT_STATUSES  // Use default statuses since we only need CRUD functions, not tasksByStatus
   )
 
   // Drawer/Modal coordination: Hide drawer when project modal opens, show when it closes
@@ -347,8 +369,10 @@ export default function MyTasksView({
       sendAssignmentNotifications({
         assignerName,
         assignerUserId: userDoc.uid,
+        taskId,
         taskTitle: data.title,
         taskDescription: data.description,
+        projectId: data.projectId,
         priority: data.priority,
         dueDate,
         notificationType: "assigned",
@@ -397,8 +421,10 @@ export default function MyTasksView({
         completerUserId: userDoc.uid,
         creatorUserId: selectedTask.createdBy,
         assigneeUserIds: data.assignees || selectedTask.assignees || [],
+        taskId,
         taskTitle,
         taskDescription,
+        projectId: selectedTask.projectId,
         priority,
         workspaceId: userDoc.activeWorkspaceId,
       }).catch((error) => {
@@ -423,8 +449,10 @@ export default function MyTasksView({
         sendAssignmentNotifications({
           assignerName: userName,
           assignerUserId: userDoc.uid,
+          taskId,
           taskTitle,
           taskDescription,
+          projectId: selectedTask.projectId,
           priority,
           dueDate,
           notificationType: "assigned",
@@ -439,8 +467,10 @@ export default function MyTasksView({
         sendAssignmentNotifications({
           assignerName: userName,
           assignerUserId: userDoc.uid,
+          taskId,
           taskTitle,
           taskDescription,
+          projectId: selectedTask.projectId,
           priority,
           dueDate,
           notificationType: "removed",
@@ -476,7 +506,9 @@ export default function MyTasksView({
         updaterName: userName,
         updaterUserId: userDoc.uid,
         assigneeUserIds: assigneesToNotify,
+        taskId,
         taskTitle,
+        projectId: selectedTask.projectId,
         changes: taskChanges,
         workspaceId: userDoc.activeWorkspaceId,
       }).catch((error) => {
@@ -516,9 +548,26 @@ export default function MyTasksView({
       return
     }
 
+    // Get project's statuses to determine completion states
+    const project = projects.find(p => p.id === task.projectId)
+    const projectStatuses = project?.statuses ?? DEFAULT_STATUSES
+
+    // Find first completion and non-completion status
+    const firstCompletionStatus = projectStatuses.find(s => s.isCompletionState)
+    const firstNonCompletionStatus = projectStatuses.find(s => !s.isCompletionState)
+
+    if (!firstCompletionStatus || !firstNonCompletionStatus) {
+      console.error("Cannot toggle task: Missing required statuses")
+      return
+    }
+
     const oldStatus = task.status
-    const newStatus: TaskStatus = task.status === "done" ? "in_progress" : "done"
-    const isCompletingTask = newStatus === "done" && oldStatus !== "done"
+    const isCurrentlyComplete = isTaskComplete(task)
+    const newStatus: TaskStatus = isCurrentlyComplete
+      ? firstNonCompletionStatus.id
+      : firstCompletionStatus.id
+    const projectCompletionIds = getProjectCompletionStatusIds(task.projectId)
+    const isCompletingTask = !isCurrentlyComplete && projectCompletionIds.includes(newStatus)
 
     try {
       await updateTaskDb(db, task.workspaceId, task.projectId, task.id, {
@@ -553,8 +602,10 @@ export default function MyTasksView({
           completerUserId: userDoc.uid,
           creatorUserId: task.createdBy,
           assigneeUserIds: task.assignees || [],
+          taskId: task.id,
           taskTitle: task.title,
           taskDescription: task.description,
+          projectId: task.projectId,
           priority: task.priority,
           workspaceId: userDoc.activeWorkspaceId,
         }).catch((error) => {
@@ -575,11 +626,11 @@ export default function MyTasksView({
 
   // Compute summary stats
   const summaryStats = useMemo(() => {
-    const open = allTasks.filter(t => t.status !== "done").length
-    const done = allTasks.filter(t => t.status === "done").length
+    const done = allTasks.filter(task => isTaskComplete(task)).length
+    const open = allTasks.length - done
     const overdue = sectionCounts.overdue
     return { open, done, overdue }
-  }, [allTasks, sectionCounts.overdue])
+  }, [allTasks, sectionCounts.overdue, isTaskComplete])
 
   if (loading) {
     return (
@@ -626,7 +677,8 @@ export default function MyTasksView({
         status={taskModalStatus}
         task={selectedTask}
         projects={projects}
-        defaultProjectId={selectedProjectId}
+        defaultProjectId={filterControls.filters.projectFilter.length === 1 ? filterControls.filters.projectFilter[0] : null}
+        statuses={statuses}
         onClose={() => {
           setTaskModalOpen(false)
           setSelectedTask(null)
@@ -697,8 +749,10 @@ export default function MyTasksView({
                       task={task}
                       onClick={() => handleTaskClick(task)}
                       onDelete={handleDeleteTaskClick}
-                      onToggleComplete={handleToggleComplete}
+                      onToggleComplete={taskProjectHasCompletionStates(task.projectId) ? handleToggleComplete : undefined}
                       projectName={getProjectName(task.projectId)}
+                      highlighted={highlightedTaskId === task.id}
+                      isComplete={isTaskComplete(task)}
                     />
                   </li>
                 ))}
@@ -732,54 +786,6 @@ export default function MyTasksView({
             </button>
           </div>
 
-          {/* Show Completed Toggle */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
-            <div className="flex items-center justify-between">
-              <label htmlFor="show-completed" className="text-sm font-medium text-slate-700 cursor-pointer">
-                Show completed
-              </label>
-              <button
-                id="show-completed"
-                type="button"
-                role="switch"
-                aria-checked={showCompleted}
-                onClick={() => setShowCompleted(!showCompleted)}
-                className={`relative inline-flex h-6 w-10 items-center rounded-full border transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-400 ${
-                  showCompleted ? "bg-indigo-600 border-indigo-600" : "bg-slate-200 border-slate-300"
-                }`}
-                style={{
-                  transitionDuration: "var(--motion-d1)",
-                  transitionTimingFunction: "var(--ease-standard)"
-                }}
-              >
-                <span
-                  className={`absolute left-0.5 top-1/2 -translate-y-1/2 h-5 w-5 rounded-full bg-white shadow transition-transform ${
-                    showCompleted ? "translate-x-4" : "translate-x-0"
-                  }`}
-                  style={{
-                    transitionDuration: "var(--motion-d3)",
-                    transitionTimingFunction: "var(--ease-springy)"
-                  }}
-                />
-              </button>
-            </div>
-          </div>
-
-          {/* Project Filter */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
-            <label className="text-xs font-medium text-slate-700 mb-1.5 block">Project</label>
-            <select
-              value={selectedProjectId || ""}
-              onChange={(e) => setSelectedProjectId(e.target.value || null)}
-              className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400 bg-white"
-            >
-              <option value="">All projects</option>
-              {projects.map((project) => (
-                <option key={project.id} value={project.id}>{project.name}</option>
-              ))}
-            </select>
-          </div>
-
           {/* Summary Stats Card */}
           <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
             <h3 className="text-sm font-semibold text-slate-900 mb-2">Summary</h3>
@@ -788,12 +794,10 @@ export default function MyTasksView({
                 <span>Open</span>
                 <span>{summaryStats.open}</span>
               </li>
-              {showCompleted && (
-                <li className="flex justify-between">
-                  <span>Done</span>
-                  <span>{summaryStats.done}</span>
-                </li>
-              )}
+              <li className="flex justify-between">
+                <span>Done</span>
+                <span>{summaryStats.done}</span>
+              </li>
             </ul>
           </section>
           </div>

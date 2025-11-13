@@ -1,12 +1,14 @@
 // src/components/ActiveFilterBadges.tsx
 import type { UseTaskFiltersReturn } from "~/hooks/useTaskFilters"
 import type { QuickFilterPreset } from "~/types/filters"
+import type { StatusDefinition } from "~/utils/db"
 import { useUser } from "~/hooks/useUser"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
 import { useProjects } from "~/hooks/useProjects"
 
 type ActiveFilterBadgesProps = {
   filterControls: UseTaskFiltersReturn
+  statuses?: StatusDefinition[]
 }
 
 const quickFilterLabels: Record<QuickFilterPreset, string> = {
@@ -17,7 +19,7 @@ const quickFilterLabels: Record<QuickFilterPreset, string> = {
   high_priority: "High Priority"
 }
 
-export default function ActiveFilterBadges({ filterControls }: ActiveFilterBadgesProps) {
+export default function ActiveFilterBadges({ filterControls, statuses = [] }: ActiveFilterBadgesProps) {
   const { userDoc } = useUser()
   const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
   const { projects } = useProjects(userDoc?.activeWorkspaceId)
@@ -47,14 +49,57 @@ export default function ActiveFilterBadges({ filterControls }: ActiveFilterBadge
           </Chip>
         ))}
 
-        {/* Status Filter Chip */}
-        {filters.statusFilter.length > 0 && (
+        {/* Hierarchical Project-Status Filter Chips (My Tasks view only) */}
+        {/* Each project-status combination gets its own removable chip */}
+        {filters.filterMode === "hierarchical" && filters.hierarchicalFilters.length > 0 && (
+          <>
+            {filters.hierarchicalFilters.flatMap((combo) => {
+              const project = projects.find((p) => p.id === combo.projectId)
+              const projectName = project?.name || "Unknown"
+
+              // If all statuses selected, show one "All" chip
+              if (combo.statuses.length === 0) {
+                return (
+                  <Chip
+                    key={`${combo.projectId}-all`}
+                    onRemove={() => filterControls.toggleProjectStatusCombo(combo.projectId)}
+                  >
+                    {projectName} → All
+                  </Chip>
+                )
+              }
+
+              // Otherwise, create individual chip for each status
+              return combo.statuses.map((statusId) => {
+                const statusDef = project?.statuses?.find((s) => s.id === statusId)
+                const statusLabel = statusDef?.label || statusId.replace("_", " ")
+
+                return (
+                  <Chip
+                    key={`${combo.projectId}-${statusId}`}
+                    onRemove={() => filterControls.toggleProjectStatusCombo(combo.projectId, statusId)}
+                  >
+                    {projectName} → {statusLabel}
+                  </Chip>
+                )
+              })
+            })}
+          </>
+        )}
+
+        {/* Status Filter Chip - Legacy mode only */}
+        {filters.filterMode === "legacy" && filters.statusFilter.length > 0 && (
           <Chip
             onRemove={() => {
               filters.statusFilter.forEach((s) => filterControls.toggleStatus(s))
             }}
           >
-            Status: {filters.statusFilter.map((s) => s.replace("_", " ")).join(", ")}
+            Status: {filters.statusFilter
+              .map((statusId) => {
+                const statusDef = statuses.find((s) => s.id === statusId)
+                return statusDef?.label || statusId.replace("_", " ")
+              })
+              .join(", ")}
           </Chip>
         )}
 
@@ -86,14 +131,14 @@ export default function ActiveFilterBadges({ filterControls }: ActiveFilterBadge
           </Chip>
         )}
 
-        {/* Project Filter Chip */}
-        {filters.projectFilter.length > 0 && (
+        {/* Project Filter Chip - Legacy mode only */}
+        {filters.filterMode === "legacy" && filters.projectFilter.length > 0 && (
           <Chip
             onRemove={() => {
               filters.projectFilter.forEach((id) => filterControls.toggleProject(id))
             }}
           >
-            {filters.projectFilter
+            Projects: {filters.projectFilter
               .map((id) => {
                 const project = projects.find((p) => p.id === id)
                 return project?.name || "Unknown"
@@ -120,13 +165,6 @@ export default function ActiveFilterBadges({ filterControls }: ActiveFilterBadge
             {filters.dateFilter === "this_week" && "This Week"}
             {filters.dateFilter === "overdue" && "Overdue"}
             {filters.dateFilter === "custom" && "Custom Date Range"}
-          </Chip>
-        )}
-
-        {/* Show Done Chip - only show when hiding (non-default state) */}
-        {!filters.showDone && (
-          <Chip onRemove={() => filterControls.setShowDone(true)}>
-            Hiding completed tasks
           </Chip>
         )}
 

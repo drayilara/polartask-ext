@@ -2,14 +2,13 @@ import { doc, getDoc } from "firebase/firestore"
 import { db } from "./firebase"
 import type { ChangeDetail } from "./taskAssignmentEmailHtml"
 import type { TaskDoc } from "./db"
+import { logTaskNotification } from "./inAppNotifications"
 
 export type EmailNotificationType =
   | "onAssignedToTask"
   | "onRemovedFromTask"
   | "onCreatedTaskCompleted"
   | "onAssignedTaskCompleted"
-  | "onTaskDueSoon"
-  | "onTaskOverdue"
   | "onAssignedTaskUpdated"
 
 /**
@@ -259,8 +258,10 @@ export function detectTaskChanges(
 export async function sendAssignmentNotifications({
   assignerName,
   assignerUserId,
+  taskId,
   taskTitle,
   taskDescription,
+  projectId,
   priority,
   dueDate,
   notificationType,
@@ -269,8 +270,10 @@ export async function sendAssignmentNotifications({
 }: {
   assignerName: string
   assignerUserId: string
+  taskId: string
   taskTitle: string
   taskDescription?: string | null
+  projectId: string
   priority?: string | null
   dueDate?: string | null
   notificationType: "assigned" | "removed"
@@ -289,13 +292,44 @@ export async function sendAssignmentNotifications({
         continue
       }
 
+      // Create in-app notification (independent of email preferences, non-blocking)
+      console.log('[sendAssignmentNotifications] Attempting in-app notification', {
+        userId,
+        notificationType: notificationType === "assigned" ? "task_assigned" : "task_removed",
+        taskId,
+        taskTitle,
+        projectId,
+        workspaceId
+      })
+
+      logTaskNotification(
+        userId,
+        notificationType === "assigned" ? "task_assigned" : "task_removed",
+        {
+          taskId,
+          taskTitle,
+          projectId,
+          workspaceId,
+          actorId: assignerUserId,
+          actorName: assignerName,
+        }
+      ).catch((error) => {
+        console.error("[sendAssignmentNotifications] In-app notification FAILED:", error, {
+          userId,
+          taskId,
+          taskTitle,
+          errorMessage: error instanceof Error ? error.message : String(error),
+          errorCode: (error as any)?.code
+        })
+      })
+
       // Check notification preference based on type
       const emailNotificationType: EmailNotificationType =
         notificationType === "assigned" ? "onAssignedToTask" : "onRemovedFromTask"
 
       const shouldNotify = await shouldSendEmailNotification(userId, emailNotificationType)
       if (!shouldNotify) {
-        console.log(`[taskNotifications] User ${userId} has ${emailNotificationType} disabled, skipping`)
+        console.log(`[taskNotifications] User ${userId} has ${emailNotificationType} disabled, skipping email`)
         continue
       }
 
@@ -349,8 +383,10 @@ export async function sendTaskCompletionNotifications({
   completerUserId,
   creatorUserId,
   assigneeUserIds,
+  taskId,
   taskTitle,
   taskDescription,
+  projectId,
   priority,
   workspaceId,
 }: {
@@ -358,8 +394,10 @@ export async function sendTaskCompletionNotifications({
   completerUserId: string
   creatorUserId: string
   assigneeUserIds: string[]
+  taskId: string
   taskTitle: string
   taskDescription?: string | null
+  projectId: string
   priority?: string | null
   workspaceId: string
 }): Promise<void> {
@@ -384,13 +422,47 @@ export async function sendTaskCompletionNotifications({
   for (let i = 0; i < recipients.length; i++) {
     const { userId, recipientType } = recipients[i]
     try {
+      // Create in-app notification (independent of email preferences, non-blocking)
+      console.log('[sendTaskCompletionNotifications] Attempting in-app notification', {
+        userId,
+        notificationType: "task_completed",
+        taskId,
+        taskTitle,
+        projectId,
+        workspaceId,
+        recipientType
+      })
+
+      logTaskNotification(
+        userId,
+        "task_completed",
+        {
+          taskId,
+          taskTitle,
+          projectId,
+          workspaceId,
+          actorId: completerUserId,
+          actorName: completerName,
+          metadata: { recipientType }
+        }
+      ).catch((error) => {
+        console.error("[sendTaskCompletionNotifications] In-app notification FAILED:", error, {
+          userId,
+          taskId,
+          taskTitle,
+          recipientType,
+          errorMessage: error instanceof Error ? error.message : String(error),
+          errorCode: (error as any)?.code
+        })
+      })
+
       // Check notification preference based on recipient type
       const notificationType: EmailNotificationType =
         recipientType === "creator" ? "onCreatedTaskCompleted" : "onAssignedTaskCompleted"
 
       const shouldNotify = await shouldSendEmailNotification(userId, notificationType)
       if (!shouldNotify) {
-        console.log(`[taskNotifications] User ${userId} has ${notificationType} disabled, skipping`)
+        console.log(`[taskNotifications] User ${userId} has ${notificationType} disabled, skipping email`)
         continue
       }
 
@@ -442,14 +514,18 @@ export async function sendTaskUpdateNotifications({
   updaterName,
   updaterUserId,
   assigneeUserIds,
+  taskId,
   taskTitle,
+  projectId,
   changes,
   workspaceId,
 }: {
   updaterName: string
   updaterUserId: string
   assigneeUserIds: string[]
+  taskId: string
   taskTitle: string
+  projectId: string
   changes: ChangeDetail[]
   workspaceId: string
 }): Promise<void> {
@@ -469,10 +545,44 @@ export async function sendTaskUpdateNotifications({
         continue
       }
 
+      // Create in-app notification (independent of email preferences, non-blocking)
+      console.log('[sendTaskUpdateNotifications] Attempting in-app notification', {
+        userId,
+        notificationType: "task_updated",
+        taskId,
+        taskTitle,
+        projectId,
+        workspaceId,
+        changesCount: changes.length
+      })
+
+      logTaskNotification(
+        userId,
+        "task_updated",
+        {
+          taskId,
+          taskTitle,
+          projectId,
+          workspaceId,
+          actorId: updaterUserId,
+          actorName: updaterName,
+          changes,
+        }
+      ).catch((error) => {
+        console.error("[sendTaskUpdateNotifications] In-app notification FAILED:", error, {
+          userId,
+          taskId,
+          taskTitle,
+          changesCount: changes.length,
+          errorMessage: error instanceof Error ? error.message : String(error),
+          errorCode: (error as any)?.code
+        })
+      })
+
       // Check notification preference
       const shouldNotify = await shouldSendEmailNotification(userId, "onAssignedTaskUpdated")
       if (!shouldNotify) {
-        console.log(`[taskNotifications] User ${userId} has onAssignedTaskUpdated disabled, skipping`)
+        console.log(`[taskNotifications] User ${userId} has onAssignedTaskUpdated disabled, skipping email`)
         continue
       }
 

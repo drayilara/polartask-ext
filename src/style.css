@@ -136,6 +136,18 @@
   }
 }
 
+/* Subtle pulse for highlighted tasks */
+@keyframes subtle-pulse {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow: 0 10px 15px -3px rgba(79, 70, 229, 0.3), 0 4px 6px -4px rgba(79, 70, 229, 0.3);
+  }
+  50% {
+    transform: scale(1.02);
+    box-shadow: 0 20px 25px -5px rgba(79, 70, 229, 0.4), 0 8px 10px -6px rgba(79, 70, 229, 0.4);
+  }
+}
+
 /* Utility Animation Classes */
 
 .animate-card-in {
@@ -152,6 +164,10 @@
 
 .animate-item-in {
   animation: item-in var(--motion-d2) var(--ease-standard) both;
+}
+
+.animate-subtle-pulse {
+  animation: subtle-pulse 2s var(--ease-standard) infinite;
 }
 
 /* Hide scrollbar utility */

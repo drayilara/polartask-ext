@@ -15,6 +15,13 @@ export type DateFilterPreset =
   | "overdue"
   | "custom"
 
+export type ProjectStatusCombo = {
+  projectId: string
+  statuses: string[] // Empty array = all statuses for this project
+}
+
+export type HierarchicalFilterMode = "legacy" | "hierarchical"
+
 export type TaskFilterState = {
   // Text search
   searchQuery: string
@@ -26,13 +33,16 @@ export type TaskFilterState = {
   statusFilter: TaskStatus[]
   priorityFilter: TaskPriority[]
   assigneeFilter: string[] // user IDs
-  projectFilter: string[] // project IDs (My Tasks view only)
+  projectFilter: string[] // project IDs (My Tasks view only) - LEGACY
   tagFilter: string[]
   dateFilter: DateFilterPreset
   customDateRange?: { start: Date; end: Date }
 
+  // Hierarchical project-status filters (My Tasks view only)
+  hierarchicalFilters: ProjectStatusCombo[]
+  filterMode: HierarchicalFilterMode
+
   // Boolean filters
-  showDone: boolean
   hasSubtasks: boolean | null // null = any, true = has, false = doesn't have
   hasLinks: boolean | null
   hasEmails: boolean | null
@@ -48,7 +58,8 @@ export const defaultFilterState: TaskFilterState = {
   tagFilter: [],
   dateFilter: "any",
   customDateRange: undefined,
-  showDone: true,
+  hierarchicalFilters: [],
+  filterMode: "legacy",
   hasSubtasks: null,
   hasLinks: null,
   hasEmails: null

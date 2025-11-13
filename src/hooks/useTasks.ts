@@ -1,5 +1,5 @@
 // src/hooks/useTasks.ts
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useState, useMemo } from "react"
 import {
   collection,
   onSnapshot,
@@ -16,14 +16,11 @@ import {
   moveTask as moveTaskDb,
   type TaskDoc,
   type TaskStatus,
-  type TaskPriority
+  type TaskPriority,
+  type StatusDefinition
 } from "~/utils/db"
 
-export type TasksByStatus = {
-  not_started: TaskDoc[]
-  in_progress: TaskDoc[]
-  done: TaskDoc[]
-}
+export type TasksByStatus = Record<string, TaskDoc[]>
 
 export type CreateTaskArgs = {
   userId: string
@@ -56,7 +53,8 @@ export type UseTasksReturn = {
 
 export function useTasks(
   workspaceId: string | null | undefined,
-  projectId: string | null | undefined
+  projectId: string | null | undefined,
+  statuses: StatusDefinition[]
 ): UseTasksReturn {
   const [tasks, setTasks] = useState<TaskDoc[]>([])
   const [loading, setLoading] = useState<boolean>(!!workspaceId && !!projectId)
@@ -110,18 +108,19 @@ export function useTasks(
     }
   }, [workspaceId, projectId])
 
-  // Group tasks by status and sort by order
-  const tasksByStatus: TasksByStatus = {
-    not_started: tasks
-      .filter((t) => t.status === "not_started")
-      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
-    in_progress: tasks
-      .filter((t) => t.status === "in_progress")
-      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
-    done: tasks
-      .filter((t) => t.status === "done")
-      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
-  }
+  // Group tasks by status dynamically and sort by order
+  const tasksByStatus: TasksByStatus = useMemo(() => {
+    const grouped: TasksByStatus = {}
+
+    // Create a bucket for each status
+    statuses.forEach((status) => {
+      grouped[status.id] = tasks
+        .filter((t) => t.status === status.id)
+        .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+    })
+
+    return grouped
+  }, [tasks, statuses])
 
   const createTask = useCallback(
     async (args: CreateTaskArgs): Promise<string> => {

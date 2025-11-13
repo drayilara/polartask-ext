@@ -4,6 +4,7 @@ import { useUser } from "~/hooks/useUser"
 import { useProjects } from "~/hooks/useProjects"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
 import { useTasks } from "~/hooks/useTasks"
+import { useToast } from "~/hooks/useToast"
 import {
   sendAssignmentNotifications,
   sendTaskCompletionNotifications,
@@ -12,14 +13,25 @@ import {
   detectTaskChanges
 } from "~/utils/taskNotifications"
 import { track } from "~/utils/analytics"
+import { db } from "~/utils/firebase"
+import { updateProjectColumnNames, updateProjectStatus, toggleStatusCompletion, addProjectStatus, deleteProjectStatus, type ColumnConfig, type StatusDefinition, DEFAULT_STATUSES } from "~/utils/db"
+import { useCurrentUserRole } from "~/hooks/useCurrentUserRole"
 import Modal from "./Modal"
 import KanbanColumn from "./KanbanColumn"
 import CreateTaskDrawer from "./CreateTaskDrawer"
+import AddColumnModal from "./AddColumnModal"
+import DeleteColumnModal from "./DeleteColumnModal"
 import TaskCard from "./TaskCard"
 import ConfirmDialog from "./ConfirmDialog"
 import CompletionBurst from "./CompletionBurst"
 import CompletionToast from "./CompletionToast"
 import type { TaskStatus, TaskDoc } from "~/utils/db"
+
+const DEFAULT_COLUMN_NAMES: ColumnConfig = {
+  not_started: "Not Started",
+  in_progress: "In Progress",
+  done: "Done"
+}
 
 type DragState = {
   card: TaskDoc
@@ -67,6 +79,8 @@ type DashProjectsProps = {
   onActiveProjectIdChange: (id: string | null) => void
   projectModalState: { type: "create" | "edit" | "delete" | null; project?: { id: string; name: string } }
   onProjectModalStateChange: (state: { type: "create" | "edit" | "delete" | null; project?: { id: string; name: string } }) => void
+  highlightedTaskId: string | null
+  completionStatusIds: string[]
 }
 
 export default function DashProjects({
@@ -76,15 +90,63 @@ export default function DashProjects({
   activeProjectId,
   onActiveProjectIdChange,
   projectModalState,
-  onProjectModalStateChange
+  onProjectModalStateChange,
+  highlightedTaskId,
+  completionStatusIds
 }: DashProjectsProps) {
   const { userDoc } = useUser()
   const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
+  const { showToast } = useToast()
   const {
     projects,
     loading,
     setActiveProject
   } = useProjects(userDoc?.activeWorkspaceId)
+
+  // Get active project and column names
+  const activeProject = useMemo(() => {
+    return projects.find((p) => p.id === activeProjectId)
+  }, [projects, activeProjectId])
+
+  // Get user role for permission checks
+  const { role: currentUserRole } = useCurrentUserRole(userDoc?.activeWorkspaceId, userDoc?.uid)
+  const isAdmin = currentUserRole === "owner" || currentUserRole === "admin"
+
+  // Get statuses (use new flexible system if available, fallback to defaults)
+  const statuses: StatusDefinition[] = useMemo(
+    () => activeProject?.statuses ?? DEFAULT_STATUSES,
+    [activeProject?.statuses]
+  )
+
+  // completionStatusIds now passed from parent (Dashboard)
+
+  // Backward compatibility: Get column names for old code paths
+  const columnNames: ColumnConfig = useMemo(
+    () => ({
+      ...DEFAULT_COLUMN_NAMES,
+      ...(activeProject?.columnNames ?? {})
+    }),
+    [activeProject?.columnNames]
+  )
+
+  // Handler: Update column name
+  const handleUpdateColumnName = async (status: TaskStatus, newName: string) => {
+    if (!activeProjectId || !userDoc?.activeWorkspaceId || !userDoc?.uid) return
+
+    try {
+      await updateProjectStatus(
+        db,
+        userDoc.activeWorkspaceId,
+        activeProjectId,
+        userDoc.uid,
+        status,
+        { label: newName }
+      )
+    } catch (error) {
+      console.error("Failed to update column name:", error)
+      throw error
+    }
+  }
 
   // Task modal state
   const [taskModalOpen, setTaskModalOpen] = useState(false)
@@ -95,28 +157,40 @@ export default function DashProjects({
   const [deleteModalOpen, setDeleteModalOpen] = useState(false)
   const [taskToDelete, setTaskToDelete] = useState<TaskDoc | null>(null)
 
+  // Add column modal state
+  const [addColumnModalOpen, setAddColumnModalOpen] = useState(false)
+
+  // Delete column modal state
+  const [deleteColumnModalOpen, setDeleteColumnModalOpen] = useState(false)
+  const [columnToDelete, setColumnToDelete] = useState<StatusDefinition | null>(null)
+
   // Fetch tasks for active project
   const { tasksByStatus, createTask, updateTask, deleteTask, moveTask, loading: tasksLoading } = useTasks(
     userDoc?.activeWorkspaceId,
-    activeProjectId
+    activeProjectId,
+    statuses
   )
 
   // Apply filters to tasks
   const { filteredTasksByStatus, allTasks, filteredTasks } = useMemo(() => {
-    const allTasks = [...tasksByStatus.not_started, ...tasksByStatus.in_progress, ...tasksByStatus.done]
-    const filtered = filterControls.applyFilters(allTasks, userDoc?.uid)
+    // Combine all tasks from all statuses
+    const allTasks = Object.values(tasksByStatus).flat()
 
-    // Group back into status buckets
+    // Apply filters with dynamic completion status IDs
+    const filtered = filterControls.applyFilters(allTasks, userDoc?.uid, completionStatusIds)
+
+    // Group filtered tasks back into status buckets
+    const filteredByStatus: Record<string, TaskDoc[]> = {}
+    statuses.forEach(status => {
+      filteredByStatus[status.id] = filtered.filter((t) => t.status === status.id)
+    })
+
     return {
-      filteredTasksByStatus: {
-        not_started: filtered.filter((t) => t.status === "not_started"),
-        in_progress: filtered.filter((t) => t.status === "in_progress"),
-        done: filtered.filter((t) => t.status === "done")
-      },
+      filteredTasksByStatus: filteredByStatus,
       allTasks,
       filteredTasks: filtered
     }
-  }, [tasksByStatus, filterControls, userDoc?.uid])
+  }, [tasksByStatus, filterControls, userDoc?.uid, completionStatusIds, statuses])
 
   // Update counts and tags in separate effect to avoid infinite loop
   useEffect(() => {
@@ -131,18 +205,58 @@ export default function DashProjects({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [allTasks.length, filteredTasks.length])
 
+  // Scroll to highlighted task when notification is clicked
+  useEffect(() => {
+    if (!highlightedTaskId) return
+
+    // Wait for tasks to load from Firestore before checking
+    if (tasksLoading) return
+
+    // First check if task exists in this project at all
+    const taskExistsInProject = allTasks.some(t => t.id === highlightedTaskId)
+
+    // If task doesn't exist yet, it might still be loading - wait
+    if (!taskExistsInProject) return
+
+    // Task exists - now check if it's visible (not filtered out)
+    const taskVisible = filteredTasks.some(t => t.id === highlightedTaskId)
+
+    if (!taskVisible) {
+      showToast({
+        type: "error",
+        message: "Task is hidden by current filters",
+        duration: 4000
+      })
+      return
+    }
+
+    // Task is visible - scroll to it
+    // Use double requestAnimationFrame to ensure DOM is fully rendered and refs are populated
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const statusIds = statuses.map(s => s.id)
+        for (const status of statusIds) {
+          const taskElement = cardRefs.current[status]?.[highlightedTaskId]
+          if (taskElement) {
+            taskElement.scrollIntoView({
+              behavior: 'smooth',
+              block: 'center'
+            })
+            break
+          }
+        }
+      })
+    })
+  }, [highlightedTaskId, allTasks, filteredTasks, tasksLoading, showToast])
+
   // Custom drag and drop state
   const [drag, setDrag] = useState<DragState | null>(null)
   const [toast, setToast] = useState<ToastState | null>(null)
   const [bursts, setBursts] = useState<BurstState[]>([])
 
   // Refs for drag and drop
-  const colRefs = useRef<Record<TaskStatus, HTMLDivElement | null>>({} as any)
-  const cardRefs = useRef<Record<TaskStatus, Record<string, HTMLDivElement>>>({
-    not_started: {},
-    in_progress: {},
-    done: {}
-  })
+  const colRefs = useRef<Record<string, HTMLDivElement | null>>({})
+  const cardRefs = useRef<Record<string, Record<string, HTMLDivElement>>>({})
 
   // Drag intent tracking (for long press detection)
   const dragIntentTimerRef = useRef<number | null>(null)
@@ -492,8 +606,10 @@ export default function DashProjects({
       sendAssignmentNotifications({
         assignerName,
         assignerUserId: userDoc.uid,
+        taskId,
         taskTitle: data.title,
         taskDescription: data.description,
+        projectId: activeProjectId,
         priority: data.priority,
         dueDate,
         notificationType: "assigned",
@@ -526,7 +642,7 @@ export default function DashProjects({
     }
 
     // Get current task to detect changes
-    const allTasks = [...tasksByStatus.not_started, ...tasksByStatus.in_progress, ...tasksByStatus.done]
+    const allTasks = Object.values(tasksByStatus).flat()
     const currentTask = allTasks.find((t) => t.id === taskId)
 
     if (!currentTask) {
@@ -534,7 +650,8 @@ export default function DashProjects({
     }
 
     const oldAssignees = currentTask.assignees || []
-    const isCompletingTask = data.status === "done" && currentTask.status !== "done"
+    // Dynamic completion detection: check if moving to a completion state from a non-completion state
+    const isCompletingTask = data.status && completionStatusIds.includes(data.status) && !completionStatusIds.includes(currentTask.status)
 
     await updateTask(taskId, data)
 
@@ -550,8 +667,10 @@ export default function DashProjects({
         completerUserId: userDoc.uid,
         creatorUserId: currentTask.createdBy,
         assigneeUserIds: data.assignees || currentTask.assignees || [],
+        taskId,
         taskTitle,
         taskDescription,
+        projectId: activeProjectId,
         priority,
         workspaceId: userDoc.activeWorkspaceId,
       }).catch((error) => {
@@ -577,8 +696,10 @@ export default function DashProjects({
         sendAssignmentNotifications({
           assignerName: userName,
           assignerUserId: userDoc.uid,
+          taskId,
           taskTitle,
           taskDescription,
+          projectId: activeProjectId,
           priority,
           dueDate,
           notificationType: "assigned",
@@ -594,8 +715,10 @@ export default function DashProjects({
         sendAssignmentNotifications({
           assignerName: userName,
           assignerUserId: userDoc.uid,
+          taskId,
           taskTitle,
           taskDescription,
+          projectId: activeProjectId,
           priority,
           dueDate,
           notificationType: "removed",
@@ -609,11 +732,11 @@ export default function DashProjects({
 
     // 3. Handle task update notifications (for other changes)
     // Don't send update notification if:
-    // - Only status changed to "done" (completion notification covers this)
+    // - Only status changed to completion state (completion notification covers this)
     // - Only assignees changed (assignment notifications cover this)
     const taskChanges = detectTaskChanges(currentTask, data)
     const hasNonCompletionChanges = taskChanges.some((change) =>
-      change.field !== "status" || data.status !== "done"
+      change.field !== "status" || (data.status && !completionStatusIds.includes(data.status))
     )
     const hasNonAssigneeChanges = taskChanges.some((change) => change.field !== "assignees")
 
@@ -634,7 +757,9 @@ export default function DashProjects({
         updaterName: userName,
         updaterUserId: userDoc.uid,
         assigneeUserIds: assigneesToNotify,
+        taskId,
         taskTitle,
+        projectId: activeProjectId,
         changes: taskChanges,
         workspaceId: userDoc.activeWorkspaceId,
       }).catch((error) => {
@@ -670,12 +795,92 @@ export default function DashProjects({
   }
 
   const handleToggleComplete = async (task: TaskDoc) => {
-    const newStatus: TaskStatus = task.status === "done" ? "in_progress" : "done"
+    // Dynamic toggle: move to/from completion state
+    const isCurrentlyComplete = completionStatusIds.includes(task.status)
+
+    let newStatus: TaskStatus
+    if (isCurrentlyComplete) {
+      // Move to first non-completion state (sorted by order)
+      const nonCompletionStatus = statuses
+        .filter(s => !s.isCompletionState)
+        .sort((a, b) => a.order - b.order)[0]
+      newStatus = nonCompletionStatus?.id || statuses[0].id
+    } else {
+      // Move to first completion state
+      const completionStatus = statuses.find(s => s.isCompletionState)
+      newStatus = completionStatus?.id || statuses[statuses.length - 1].id
+    }
+
     try {
       await handleUpdateTask(task.id, { status: newStatus })
     } catch (error) {
       console.error("Failed to toggle task completion:", error)
       alert("Failed to update task. Please try again.")
+    }
+  }
+
+  const handleToggleCompletionState = async (statusId: string) => {
+    if (!userDoc?.uid || !activeProjectId || !userDoc?.activeWorkspaceId) return
+
+    try {
+      await toggleStatusCompletion(db, userDoc.activeWorkspaceId, activeProjectId, userDoc.uid, statusId)
+      showToast({ type: "success", message: "Completion state updated" })
+    } catch (error: any) {
+      console.error("Failed to toggle completion:", error)
+      showToast({ type: "error", message: error.message || "Failed to update completion state" })
+    }
+  }
+
+  const handleAddColumn = async (label: string, isCompletionState: boolean) => {
+    if (!userDoc?.uid || !activeProjectId || !userDoc?.activeWorkspaceId) {
+      throw new Error("Authentication required")
+    }
+
+    try {
+      const newStatusId = await addProjectStatus(
+        db,
+        userDoc.activeWorkspaceId,
+        activeProjectId,
+        userDoc.uid,
+        label,
+        isCompletionState
+      )
+      showToast({ type: "success", message: `Column "${label}" added` })
+      return newStatusId
+    } catch (error: any) {
+      console.error("Failed to add column:", error)
+      throw error
+    }
+  }
+
+  const handleDeleteColumnClick = (statusId: TaskStatus) => {
+    const statusToDelete = statuses.find(s => s.id === statusId)
+    if (!statusToDelete) return
+
+    setColumnToDelete(statusToDelete)
+    setDeleteColumnModalOpen(true)
+  }
+
+  const handleDeleteColumn = async (migrateToStatusId: TaskStatus) => {
+    if (!userDoc?.uid || !activeProjectId || !userDoc?.activeWorkspaceId || !columnToDelete) {
+      throw new Error("Required information missing")
+    }
+
+    try {
+      await deleteProjectStatus(
+        db,
+        userDoc.activeWorkspaceId,
+        activeProjectId,
+        userDoc.uid,
+        columnToDelete.id,
+        migrateToStatusId
+      )
+      showToast({ type: "success", message: `Column "${columnToDelete.label}" deleted` })
+      setDeleteColumnModalOpen(false)
+      setColumnToDelete(null)
+    } catch (error: any) {
+      console.error("Failed to delete column:", error)
+      throw error
     }
   }
 
@@ -691,11 +896,11 @@ export default function DashProjects({
 
     try {
       // Find task and calculate order
-      const allTasks = [...tasksByStatus.not_started, ...tasksByStatus.in_progress, ...tasksByStatus.done]
+      const allTasks = Object.values(tasksByStatus).flat()
       const movedTask = allTasks.find((t) => t.id === cardId)
       if (!movedTask) return
 
-      const targetTasks = tasksByStatus[to]
+      const targetTasks = tasksByStatus[to] || []
       let newOrder = 0
 
       if (targetTasks.length === 0) {
@@ -710,7 +915,8 @@ export default function DashProjects({
         newOrder = Math.floor((prevOrder + nextOrder) / 2)
       }
 
-      const isCompletingTask = to === "done" && from !== "done"
+      // Dynamic completion detection
+      const isCompletingTask = completionStatusIds.includes(to) && !completionStatusIds.includes(from)
 
       await moveTask(cardId, to, newOrder)
 
@@ -756,8 +962,10 @@ export default function DashProjects({
           completerUserId: userDoc.uid,
           creatorUserId: movedTask.createdBy,
           assigneeUserIds: movedTask.assignees || [],
+          taskId: cardId,
           taskTitle: movedTask.title,
           taskDescription: movedTask.description,
+          projectId: activeProjectId,
           priority: movedTask.priority,
           workspaceId: userDoc.activeWorkspaceId,
         }).catch((error) => {
@@ -818,7 +1026,7 @@ export default function DashProjects({
     if (!toast) return
 
     const { id, from } = toast
-    const allTasks = [...tasksByStatus.not_started, ...tasksByStatus.in_progress, ...tasksByStatus.done]
+    const allTasks = Object.values(tasksByStatus).flat()
     const task = allTasks.find((t) => t.id === id)
 
     if (task && userDoc?.activeWorkspaceId && activeProjectId) {
@@ -841,6 +1049,7 @@ export default function DashProjects({
         open={taskModalOpen}
         status={taskModalStatus}
         task={selectedTask}
+        statuses={statuses}
         onClose={() => {
           setTaskModalOpen(false)
           setSelectedTask(null)
@@ -861,6 +1070,26 @@ export default function DashProjects({
         entityName={taskToDelete?.title}
         description="Are you sure you want to delete this task? This action can't be undone."
         confirmText="Delete"
+      />
+
+      {/* Add Column Modal */}
+      <AddColumnModal
+        isOpen={addColumnModalOpen}
+        onClose={() => setAddColumnModalOpen(false)}
+        onAdd={handleAddColumn}
+      />
+
+      {/* Delete Column Modal */}
+      <DeleteColumnModal
+        isOpen={deleteColumnModalOpen}
+        onClose={() => {
+          setDeleteColumnModalOpen(false)
+          setColumnToDelete(null)
+        }}
+        onConfirm={handleDeleteColumn}
+        columnToDelete={columnToDelete}
+        availableColumns={statuses.filter(s => s.id !== columnToDelete?.id)}
+        taskCount={columnToDelete ? (filteredTasksByStatus[columnToDelete.id]?.length || 0) : 0}
       />
 
       {/* Conditional Content Rendering */}
@@ -908,46 +1137,47 @@ export default function DashProjects({
           </div>
         ) : (
           <div className="relative mb-[50px]">
-            <div className="grid grid-cols-3 gap-6 select-none">
-              <KanbanColumn
-                title="Not Started"
-                status="not_started"
-                tasks={filteredTasksByStatus.not_started}
-                onAddTask={handleAddTask}
-                onTaskClick={handleTaskClick}
-                onDeleteTask={handleDeleteTaskClick}
-                onToggleComplete={handleToggleComplete}
-                colRef={(el) => (colRefs.current.not_started = el)}
-                setCardRef={setCardRef}
-                drag={drag}
-                onStartDrag={startDrag}
-              />
-              <KanbanColumn
-                title="In Progress"
-                status="in_progress"
-                tasks={filteredTasksByStatus.in_progress}
-                onAddTask={handleAddTask}
-                onTaskClick={handleTaskClick}
-                onDeleteTask={handleDeleteTaskClick}
-                onToggleComplete={handleToggleComplete}
-                colRef={(el) => (colRefs.current.in_progress = el)}
-                setCardRef={setCardRef}
-                drag={drag}
-                onStartDrag={startDrag}
-              />
-              <KanbanColumn
-                title="Done"
-                status="done"
-                tasks={filteredTasksByStatus.done}
-                onAddTask={handleAddTask}
-                onTaskClick={handleTaskClick}
-                onDeleteTask={handleDeleteTaskClick}
-                onToggleComplete={handleToggleComplete}
-                colRef={(el) => (colRefs.current.done = el)}
-                setCardRef={setCardRef}
-                drag={drag}
-                onStartDrag={startDrag}
-              />
+            {/* Horizontal scrollable container for columns */}
+            <div className="flex gap-6 select-none overflow-x-auto pb-2">
+              {statuses.sort((a, b) => a.order - b.order).map((status) => (
+                <KanbanColumn
+                  key={status.id}
+                  title={status.label}
+                  status={status.id}
+                  tasks={filteredTasksByStatus[status.id] || []}
+                  projectId={activeProjectId || ""}
+                  workspaceId={userDoc?.activeWorkspaceId || ""}
+                  isCompletionState={status.isCompletionState}
+                  isAdmin={isAdmin}
+                  onAddTask={handleAddTask}
+                  onTaskClick={handleTaskClick}
+                  onDeleteTask={handleDeleteTaskClick}
+                  onToggleComplete={handleToggleComplete}
+                  onUpdateColumnName={handleUpdateColumnName}
+                  onToggleCompletion={handleToggleCompletionState}
+                  onDeleteColumn={handleDeleteColumnClick}
+                  colRef={(el) => (colRefs.current[status.id] = el)}
+                  setCardRef={setCardRef}
+                  drag={drag}
+                  onStartDrag={startDrag}
+                  highlightedTaskId={highlightedTaskId}
+                  completionStatusIds={completionStatusIds}
+                />
+              ))}
+
+              {/* Add Column Button (Admin Only) */}
+              {isAdmin && (
+                <button
+                  onClick={() => setAddColumnModalOpen(true)}
+                  className="flex-shrink-0 w-[280px] h-[400px] rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 hover:border-slate-400 transition-all duration-d2 ease-standard flex flex-col items-center justify-center gap-2 text-slate-600 hover:text-slate-800 group"
+                  aria-label="Add column"
+                >
+                  <svg className="w-8 h-8 text-slate-400 group-hover:text-slate-600 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+                  </svg>
+                  <span className="text-sm font-medium">Add Column</span>
+                </button>
+              )}
             </div>
 
             {/* Drag ghost */}

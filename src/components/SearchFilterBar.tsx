@@ -2,12 +2,14 @@
 import { useState, useEffect, useRef } from "react"
 import { Menu } from "@headlessui/react"
 import type { UseTaskFiltersReturn } from "~/hooks/useTaskFilters"
-import type { TaskPriority, TaskStatus } from "~/utils/db"
+import type { TaskPriority, TaskStatus, StatusDefinition } from "~/utils/db"
+import { DEFAULT_STATUSES } from "~/utils/db"
 import { useUser } from "~/hooks/useUser"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
 import { useProjects } from "~/hooks/useProjects"
 import { track } from "~/utils/analytics"
 import Portal from "./Portal"
+import HierarchicalProjectStatusFilter from "./HierarchicalProjectStatusFilter"
 
 type SearchFilterBarProps = {
   filterControls: UseTaskFiltersReturn
@@ -15,6 +17,7 @@ type SearchFilterBarProps = {
   totalTaskCount: number
   filteredTaskCount: number
   availableTags: string[]
+  statuses?: StatusDefinition[] // Optional status definitions for dynamic filters
 }
 
 export default function SearchFilterBar({
@@ -22,7 +25,8 @@ export default function SearchFilterBar({
   viewMode,
   totalTaskCount,
   filteredTaskCount,
-  availableTags
+  availableTags,
+  statuses = DEFAULT_STATUSES // Default to standard 3 statuses
 }: SearchFilterBarProps) {
   const { userDoc } = useUser()
   const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
@@ -177,20 +181,25 @@ export default function SearchFilterBar({
               Quick Filters
             </div>
             <div className="space-y-1.5">
-              <label className="flex items-center gap-2.5 cursor-pointer hover:bg-indigo-50 px-2 py-1.5 rounded-lg transition-colors duration-[var(--motion-d1)]">
-                <AnimatedCheckbox
-                  checked={filterControls.isQuickFilterActive("my_tasks")}
-                  onChange={() => handleToggleQuickFilter("my_tasks")}
-                />
-                <span className="text-sm text-slate-600">My Tasks Only</span>
-              </label>
-              <label className="flex items-center gap-2.5 cursor-pointer hover:bg-indigo-50 px-2 py-1.5 rounded-lg transition-colors duration-[var(--motion-d1)]">
-                <AnimatedCheckbox
-                  checked={filterControls.isQuickFilterActive("unassigned")}
-                  onChange={() => handleToggleQuickFilter("unassigned")}
-                />
-                <span className="text-sm text-slate-600">Unassigned</span>
-              </label>
+              {/* Hide "My Tasks Only" and "Unassigned" in My Tasks view */}
+              {viewMode === "team" && (
+                <>
+                  <label className="flex items-center gap-2.5 cursor-pointer hover:bg-indigo-50 px-2 py-1.5 rounded-lg transition-colors duration-[var(--motion-d1)]">
+                    <AnimatedCheckbox
+                      checked={filterControls.isQuickFilterActive("my_tasks")}
+                      onChange={() => handleToggleQuickFilter("my_tasks")}
+                    />
+                    <span className="text-sm text-slate-600">My Tasks Only</span>
+                  </label>
+                  <label className="flex items-center gap-2.5 cursor-pointer hover:bg-indigo-50 px-2 py-1.5 rounded-lg transition-colors duration-[var(--motion-d1)]">
+                    <AnimatedCheckbox
+                      checked={filterControls.isQuickFilterActive("unassigned")}
+                      onChange={() => handleToggleQuickFilter("unassigned")}
+                    />
+                    <span className="text-sm text-slate-600">Unassigned</span>
+                  </label>
+                </>
+              )}
               <label className="flex items-center gap-2.5 cursor-pointer hover:bg-indigo-50 px-2 py-1.5 rounded-lg transition-colors duration-[var(--motion-d1)]">
                 <AnimatedCheckbox
                   checked={filterControls.isQuickFilterActive("due_this_week")}
@@ -237,21 +246,23 @@ export default function SearchFilterBar({
           {/* Advanced Filters */}
           {showAdvanced && (
             <div className="px-4 py-2 space-y-4">
-              {/* Status Filter */}
-              <div>
-                <div className="text-xs font-medium text-slate-500 mb-1.5">Status</div>
-                <div className="space-y-1">
-                  {(["not_started", "in_progress", "done"] as TaskStatus[]).map((status) => (
-                    <label key={status} className="flex items-center gap-2.5 cursor-pointer hover:bg-indigo-50 px-2 py-1.5 rounded-lg transition-colors duration-[var(--motion-d1)]">
-                      <AnimatedCheckbox
-                        checked={filterControls.filters.statusFilter.includes(status)}
-                        onChange={() => filterControls.toggleStatus(status)}
-                      />
-                      <span className="text-sm text-slate-600 capitalize">{status.replace("_", " ")}</span>
-                    </label>
-                  ))}
+              {/* Status Filter - Team View only (My Tasks uses hierarchical filter) */}
+              {viewMode === "team" && (
+                <div>
+                  <div className="text-xs font-medium text-slate-500 mb-1.5">Status</div>
+                  <div className="space-y-1">
+                    {statuses.sort((a, b) => a.order - b.order).map((statusDef) => (
+                      <label key={statusDef.id} className="flex items-center gap-2.5 cursor-pointer hover:bg-indigo-50 px-2 py-1.5 rounded-lg transition-colors duration-[var(--motion-d1)]">
+                        <AnimatedCheckbox
+                          checked={filterControls.filters.statusFilter.includes(statusDef.id)}
+                          onChange={() => filterControls.toggleStatus(statusDef.id)}
+                        />
+                        <span className="text-sm text-slate-600">{statusDef.label}</span>
+                      </label>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* Priority Filter */}
               <div>
@@ -291,22 +302,16 @@ export default function SearchFilterBar({
                 </div>
               )}
 
-              {/* Project Filter (My Tasks View only) */}
+              {/* Hierarchical Project-Status Filter (My Tasks View only) */}
               {viewMode === "my-tasks" && projects.length > 0 && (
-                <div>
-                  <div className="text-xs font-medium text-slate-500 mb-1.5">Projects</div>
-                  <div className="space-y-1 max-h-40 overflow-y-auto">
-                    {projects.map((project) => (
-                      <label key={project.id} className="flex items-center gap-2.5 cursor-pointer hover:bg-indigo-50 px-2 py-1.5 rounded-lg transition-colors duration-[var(--motion-d1)]">
-                        <AnimatedCheckbox
-                          checked={filterControls.filters.projectFilter.includes(project.id)}
-                          onChange={() => filterControls.toggleProject(project.id)}
-                        />
-                        <span className="text-sm text-slate-600 truncate">{project.name}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
+                <HierarchicalProjectStatusFilter
+                  filterControls={filterControls}
+                  projects={projects}
+                  getProjectStatuses={(projectId) => {
+                    const project = projects.find(p => p.id === projectId)
+                    return project?.statuses ?? DEFAULT_STATUSES
+                  }}
+                />
               )}
 
               {/* Tag Filter */}
@@ -326,21 +331,6 @@ export default function SearchFilterBar({
                   </div>
                 </div>
               )}
-
-              {/* Divider before Show completed */}
-              <div className="border-t border-slate-200 my-3" />
-
-              {/* Show completed tasks - distinct view control */}
-              <div className="bg-indigo-50/20 rounded-xl border border-indigo-100 p-3 shadow-sm">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-medium text-slate-700">Show completed tasks</span>
-                  <ToggleSwitch
-                    checked={filterControls.filters.showDone}
-                    onChange={(checked) => filterControls.setShowDone(checked)}
-                    label="Toggle show completed tasks"
-                  />
-                </div>
-              </div>
             </div>
           )}
 

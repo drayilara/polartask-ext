@@ -10,8 +10,6 @@ type EmailNotificationPreferences = {
   onRemovedFromTask: boolean
   onCreatedTaskCompleted: boolean
   onAssignedTaskCompleted: boolean
-  onTaskDueSoon: boolean
-  onTaskOverdue: boolean
   onAssignedTaskUpdated: boolean
 }
 
@@ -19,14 +17,12 @@ export default function NotificationsSection() {
   const { userDoc } = useUser()
   const { showToast } = useToast()
 
-  const [preferences, setPreferences] = useState<EmailNotificationPreferences>({
+  const [emailPreferences, setEmailPreferences] = useState<EmailNotificationPreferences>({
     enabled: true,
     onAssignedToTask: true,
     onRemovedFromTask: true,
     onCreatedTaskCompleted: true,
     onAssignedTaskCompleted: false,
-    onTaskDueSoon: true,
-    onTaskOverdue: true,
     onAssignedTaskUpdated: false
   })
 
@@ -35,7 +31,7 @@ export default function NotificationsSection() {
   // Load preferences from user doc
   useEffect(() => {
     if (userDoc?.notifications?.email) {
-      setPreferences(userDoc.notifications.email)
+      setEmailPreferences(userDoc.notifications.email)
     }
   }, [userDoc])
 
@@ -44,7 +40,7 @@ export default function NotificationsSection() {
     let timeout: NodeJS.Timeout | null = null
     return (key: string, value: boolean) => {
       if (timeout) clearTimeout(timeout)
-      setSaving(key)
+      setSaving(`email.${key}`)
 
       timeout = setTimeout(async () => {
         if (!userDoc?.uid) return
@@ -53,17 +49,11 @@ export default function NotificationsSection() {
           const updates: any = {
             notifications: {
               email: {
+                ...userDoc.notifications?.email,
                 [key]: value
               }
             },
             updatedAt: serverTimestamp()
-          }
-
-          if (userDoc.notifications?.email) {
-            updates.notifications.email = {
-              ...userDoc.notifications.email,
-              [key]: value
-            }
           }
 
           await setDoc(
@@ -74,7 +64,7 @@ export default function NotificationsSection() {
           setSaving(null)
         } catch (error) {
           console.error("Failed to save notification preference:", error)
-          setPreferences((prev) => ({ ...prev, [key]: !value }))
+          setEmailPreferences((prev) => ({ ...prev, [key]: !value }))
           showToast({
             type: "error",
             message: "Failed to save settings. Try again."
@@ -83,10 +73,10 @@ export default function NotificationsSection() {
         }
       }, 500)
     }
-  }, [userDoc?.uid, userDoc?.notifications?.email, showToast])
+  }, [userDoc?.uid, userDoc?.notifications, showToast])
 
-  const handleToggle = (key: keyof EmailNotificationPreferences, value: boolean) => {
-    setPreferences((prev) => ({ ...prev, [key]: value }))
+  const handleEmailToggle = (key: keyof EmailNotificationPreferences, value: boolean) => {
+    setEmailPreferences((prev) => ({ ...prev, [key]: value }))
     saveTimeout(key, value)
   }
 
@@ -122,21 +112,6 @@ export default function NotificationsSection() {
       ]
     },
     {
-      title: "Task Reminders",
-      items: [
-        {
-          key: "onTaskDueSoon" as const,
-          label: "Task is due soon (24 hours)",
-          description: "Reminds you when a task is due within 24 hours"
-        },
-        {
-          key: "onTaskOverdue" as const,
-          label: "Task is overdue",
-          description: "Notifies you when a task becomes overdue"
-        }
-      ]
-    },
-    {
       title: "Task Updates",
       items: [
         {
@@ -149,68 +124,71 @@ export default function NotificationsSection() {
   ]
 
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-6">
-      {/* Header */}
-      <h4 className="text-sm font-semibold text-slate-900 mb-1">Email Notifications</h4>
-      <p className="text-xs text-slate-500 mb-4">Choose which events trigger email notifications</p>
+    <div className="space-y-6">
+      {/* Email Notifications Section */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-6">
+        {/* Header */}
+        <h4 className="text-sm font-semibold text-slate-900 mb-1">Email Notifications</h4>
+        <p className="text-xs text-slate-500 mb-4">Choose which events trigger email notifications</p>
 
-      {/* Single unified list with dividers */}
-      <ul className="divide-y divide-slate-100">
-        {/* Global Toggle as first item - highlighted with indigo background */}
-        <li className="flex items-center justify-between py-3 bg-indigo-50 rounded-lg mb-3 px-3">
-          <div className="min-w-0">
-            <label className="text-sm font-medium text-indigo-900 cursor-pointer">
-              Enable all notifications
-            </label>
-            <p className="text-xs text-indigo-700">
-              {preferences.enabled ? "Notifications are enabled" : "All notifications are disabled"}
-            </p>
-          </div>
-          <div className="flex items-center gap-2 flex-shrink-0">
-            {saving === "enabled" && (
-              <svg
-                className="animate-spin h-4 w-4 text-indigo-600"
-                xmlns="http://www.w3.org/2000/svg"
-                fill="none"
-                viewBox="0 0 24 24"
-              >
-                <circle
-                  className="opacity-25"
-                  cx="12"
-                  cy="12"
-                  r="10"
-                  stroke="currentColor"
-                  strokeWidth="4"
-                />
-                <path
-                  className="opacity-75"
-                  fill="currentColor"
-                  d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                />
-              </svg>
-            )}
-            <ToggleSwitch
-              checked={preferences.enabled}
-              onChange={(v) => handleToggle("enabled", v)}
-            />
-          </div>
-        </li>
+        {/* Single unified list with dividers */}
+        <ul className="divide-y divide-slate-100">
+          {/* Global Toggle as first item - highlighted with indigo background */}
+          <li className="flex items-center justify-between py-3 bg-indigo-50 rounded-lg mb-3 px-3">
+            <div className="min-w-0">
+              <label className="text-sm font-medium text-indigo-900 cursor-pointer">
+                Enable all email notifications
+              </label>
+              <p className="text-xs text-indigo-700">
+                {emailPreferences.enabled ? "Email notifications are enabled" : "All email notifications are disabled"}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 flex-shrink-0">
+              {saving === "email.enabled" && (
+                <svg
+                  className="animate-spin h-4 w-4 text-indigo-600"
+                  xmlns="http://www.w3.org/2000/svg"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                >
+                  <circle
+                    className="opacity-25"
+                    cx="12"
+                    cy="12"
+                    r="10"
+                    stroke="currentColor"
+                    strokeWidth="4"
+                  />
+                  <path
+                    className="opacity-75"
+                    fill="currentColor"
+                    d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+                  />
+                </svg>
+              )}
+              <ToggleSwitch
+                checked={emailPreferences.enabled}
+                onChange={(v) => handleEmailToggle("enabled", v)}
+              />
+            </div>
+          </li>
 
-        {/* All individual toggles */}
-        {notificationGroups.map((group) =>
-          group.items.map((item) => (
-            <ToggleRow
-              key={item.key}
-              label={item.label}
-              description={item.description}
-              checked={preferences[item.key]}
-              onChange={(v) => handleToggle(item.key, v)}
-              disabled={!preferences.enabled}
-              saving={saving === item.key}
-            />
-          ))
-        )}
-      </ul>
+          {/* All individual toggles */}
+          {notificationGroups.map((group) =>
+            group.items.map((item) => (
+              <ToggleRow
+                key={item.key}
+                label={item.label}
+                description={item.description}
+                checked={emailPreferences[item.key]}
+                onChange={(v) => handleEmailToggle(item.key, v)}
+                disabled={!emailPreferences.enabled}
+                saving={saving === `email.${item.key}`}
+              />
+            ))
+          )}
+        </ul>
+      </div>
     </div>
   )
 }

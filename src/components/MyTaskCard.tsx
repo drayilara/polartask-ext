@@ -23,6 +23,8 @@ type MyTaskCardProps = {
   onClick: () => void
   onDelete: (task: TaskDoc) => void
   onToggleComplete?: (task: TaskDoc) => void
+  highlighted?: boolean
+  completionStatusIds: string[]
 }
 
 // PolarTask Design System: Status styles
@@ -39,7 +41,7 @@ const cardColorStyles: Record<string, string> = {
   emerald: "bg-emerald-50"
 }
 
-export default function MyTaskCard({ task, onClick, onDelete, onToggleComplete }: MyTaskCardProps) {
+export default function MyTaskCard({ task, onClick, onDelete, onToggleComplete, highlighted = false, completionStatusIds }: MyTaskCardProps) {
   const { userDoc } = useUser()
   const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
   const { projects } = useProjects(userDoc?.activeWorkspaceId)
@@ -98,7 +100,7 @@ export default function MyTaskCard({ task, onClick, onDelete, onToggleComplete }
   const dueDateStr = formatDate(task.endDate, task.endTime)
 
   // Check if overdue
-  const isOverdue = task.endDate && task.status !== "done" && (() => {
+  const isOverdue = task.endDate && !completionStatusIds.includes(task.status) && (() => {
     const dueDate = task.endDate.toDate ? task.endDate.toDate() : new Date(task.endDate)
     const today = new Date()
     today.setHours(0, 0, 0, 0)
@@ -142,22 +144,25 @@ export default function MyTaskCard({ task, onClick, onDelete, onToggleComplete }
   return (
     <div
       onClick={onClick}
-      className={`${cardBgColor} rounded-2xl p-3 border border-slate-200 shadow-elev-1 hover:shadow-elev-2 transition-shadow duration-d1 ease-standard cursor-pointer mb-2 animate-item-in`}
+      data-task-id={task.id}
+      className={`${cardBgColor} rounded-2xl p-3 border border-slate-200 ${
+        highlighted ? 'shadow-lg shadow-indigo-500/50 animate-subtle-pulse' : 'shadow-elev-1'
+      } hover:shadow-elev-2 transition-shadow duration-d1 ease-standard cursor-pointer mb-2 animate-item-in`}
     >
       {/* Main content row */}
       <div className="flex items-start gap-3">
         {/* Completion Checkbox */}
-        {onToggleComplete && (
+        {onToggleComplete && completionStatusIds.length > 0 && (
           <button
             onClick={handleToggleComplete}
             className={`flex-shrink-0 w-5 h-5 rounded border-2 flex items-center justify-center transition-all duration-d1 ${
-              task.status === "done"
+              completionStatusIds.includes(task.status)
                 ? "bg-indigo-600 border-indigo-600"
                 : "border-slate-300 hover:border-indigo-400"
             }`}
-            title={task.status === "done" ? "Mark as incomplete" : "Mark as complete"}
+            title={completionStatusIds.includes(task.status) ? "Mark as incomplete" : "Mark as complete"}
           >
-            {task.status === "done" && (
+            {completionStatusIds.includes(task.status) && (
               <svg className="w-3 h-3 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
               </svg>

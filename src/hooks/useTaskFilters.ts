@@ -1,6 +1,6 @@
 // src/hooks/useTaskFilters.ts
 import { useState, useCallback, useMemo } from "react"
-import type { TaskDoc, TaskPriority, TaskStatus } from "~/utils/db"
+import type { TaskDoc, TaskPriority, TaskStatus, ProjectDoc, WorkspaceMemberDoc } from "~/utils/db"
 import type { TaskFilterState, QuickFilterPreset, DateFilterPreset } from "~/types/filters"
 import { defaultFilterState } from "~/types/filters"
 import { applyAllFilters, countActiveFilters } from "~/utils/taskFilters"
@@ -23,12 +23,18 @@ export type UseTaskFiltersReturn = {
   toggleProject: (projectId: string) => void
   toggleTag: (tag: string) => void
   setDateFilter: (filter: DateFilterPreset, customRange?: { start: Date; end: Date }) => void
-  setShowDone: (show: boolean) => void
 
   // Boolean filters
   setHasSubtasks: (value: boolean | null) => void
   setHasLinks: (value: boolean | null) => void
   setHasEmails: (value: boolean | null) => void
+
+  // Hierarchical project-status filters (My Tasks view only)
+  toggleProjectStatusCombo: (projectId: string, status?: string) => void
+  isProjectSelected: (projectId: string) => boolean
+  isProjectStatusSelected: (projectId: string, status: string) => boolean
+  toggleAllProjectStatuses: (projectId: string, allStatuses: string[]) => void
+  clearHierarchicalFilters: () => void
 
   // Clear filters
   clearAllFilters: () => void
@@ -36,7 +42,7 @@ export type UseTaskFiltersReturn = {
   clearQuickFilters: () => void
 
   // Apply filters to tasks
-  applyFilters: (tasks: TaskDoc[], currentUserId?: string) => TaskDoc[]
+  applyFilters: (tasks: TaskDoc[], currentUserId?: string, completionStatusIds?: string[]) => TaskDoc[]
 }
 
 export function useTaskFilters(): UseTaskFiltersReturn {
@@ -137,11 +143,6 @@ export function useTaskFilters(): UseTaskFiltersReturn {
     []
   )
 
-  // Show done toggle
-  const setShowDone = useCallback((show: boolean) => {
-    setFilters((prev) => ({ ...prev, showDone: show }))
-  }, [])
-
   // Boolean filters
   const setHasSubtasks = useCallback((value: boolean | null) => {
     setFilters((prev) => ({ ...prev, hasSubtasks: value }))
@@ -155,6 +156,127 @@ export function useTaskFilters(): UseTaskFiltersReturn {
     setFilters((prev) => ({ ...prev, hasEmails: value }))
   }, [])
 
+  // Hierarchical project-status filters
+  const toggleProjectStatusCombo = useCallback((projectId: string, status?: string) => {
+    setFilters((prev) => {
+      const newHierarchicalFilters = [...prev.hierarchicalFilters]
+      const projectIndex = newHierarchicalFilters.findIndex(
+        (combo) => combo.projectId === projectId
+      )
+
+      if (status === undefined) {
+        // Toggle entire project (all statuses)
+        if (projectIndex >= 0) {
+          // Project exists, remove it
+          newHierarchicalFilters.splice(projectIndex, 1)
+        } else {
+          // Project doesn't exist, add it with all statuses (empty array = all)
+          newHierarchicalFilters.push({ projectId, statuses: [] })
+        }
+      } else {
+        // Toggle specific status within project
+        if (projectIndex >= 0) {
+          const combo = newHierarchicalFilters[projectIndex]
+
+          if (combo.statuses.length === 0) {
+            // Currently "all statuses" selected, can't toggle individual status
+            // Remove the project entirely when first status is toggled
+            newHierarchicalFilters.splice(projectIndex, 1)
+            // Add back with just this status
+            newHierarchicalFilters.push({ projectId, statuses: [status] })
+          } else if (combo.statuses.includes(status)) {
+            // Status exists, remove it
+            const newStatuses = combo.statuses.filter((s) => s !== status)
+            if (newStatuses.length === 0) {
+              // No more statuses, remove project
+              newHierarchicalFilters.splice(projectIndex, 1)
+            } else {
+              newHierarchicalFilters[projectIndex] = { ...combo, statuses: newStatuses }
+            }
+          } else {
+            // Status doesn't exist, add it
+            newHierarchicalFilters[projectIndex] = {
+              ...combo,
+              statuses: [...combo.statuses, status]
+            }
+          }
+        } else {
+          // Project doesn't exist, create it with this status
+          newHierarchicalFilters.push({ projectId, statuses: [status] })
+        }
+      }
+
+      return {
+        ...prev,
+        hierarchicalFilters: newHierarchicalFilters,
+        filterMode: newHierarchicalFilters.length > 0 ? "hierarchical" : "legacy"
+      }
+    })
+  }, [])
+
+  const isProjectSelected = useCallback(
+    (projectId: string) => {
+      return filters.hierarchicalFilters.some((combo) => combo.projectId === projectId)
+    },
+    [filters.hierarchicalFilters]
+  )
+
+  const isProjectStatusSelected = useCallback(
+    (projectId: string, status: string) => {
+      const combo = filters.hierarchicalFilters.find((c) => c.projectId === projectId)
+      if (!combo) return false
+      // Empty statuses array means all statuses selected
+      if (combo.statuses.length === 0) return true
+      return combo.statuses.includes(status)
+    },
+    [filters.hierarchicalFilters]
+  )
+
+  const toggleAllProjectStatuses = useCallback((projectId: string, allStatuses: string[]) => {
+    setFilters((prev) => {
+      const newHierarchicalFilters = [...prev.hierarchicalFilters]
+      const projectIndex = newHierarchicalFilters.findIndex(
+        (combo) => combo.projectId === projectId
+      )
+
+      const combo = projectIndex >= 0 ? newHierarchicalFilters[projectIndex] : null
+
+      // Check if all statuses are currently selected
+      const allSelected = combo && (
+        combo.statuses.length === 0 ||
+        combo.statuses.length === allStatuses.length
+      )
+
+      if (allSelected) {
+        // Deselect all (remove project)
+        if (projectIndex >= 0) {
+          newHierarchicalFilters.splice(projectIndex, 1)
+        }
+      } else {
+        // Select all (set to empty array = all statuses)
+        if (projectIndex >= 0) {
+          newHierarchicalFilters[projectIndex] = { projectId, statuses: [] }
+        } else {
+          newHierarchicalFilters.push({ projectId, statuses: [] })
+        }
+      }
+
+      return {
+        ...prev,
+        hierarchicalFilters: newHierarchicalFilters,
+        filterMode: newHierarchicalFilters.length > 0 ? "hierarchical" : "legacy"
+      }
+    })
+  }, [])
+
+  const clearHierarchicalFilters = useCallback(() => {
+    setFilters((prev) => ({
+      ...prev,
+      hierarchicalFilters: [],
+      filterMode: "legacy"
+    }))
+  }, [])
+
   // Clear all filters
   const clearAllFilters = useCallback(() => {
     setFilters(defaultFilterState)
@@ -162,8 +284,8 @@ export function useTaskFilters(): UseTaskFiltersReturn {
 
   // Apply filters to tasks
   const applyFilters = useCallback(
-    (tasks: TaskDoc[], currentUserId?: string) => {
-      return applyAllFilters(tasks, filters, currentUserId)
+    (tasks: TaskDoc[], currentUserId?: string, completionStatusIds: string[] = ["done"]) => {
+      return applyAllFilters(tasks, filters, currentUserId, completionStatusIds)
     },
     [filters]
   )
@@ -180,10 +302,14 @@ export function useTaskFilters(): UseTaskFiltersReturn {
     toggleProject,
     toggleTag,
     setDateFilter,
-    setShowDone,
     setHasSubtasks,
     setHasLinks,
     setHasEmails,
+    toggleProjectStatusCombo,
+    isProjectSelected,
+    isProjectStatusSelected,
+    toggleAllProjectStatuses,
+    clearHierarchicalFilters,
     clearAllFilters,
     clearSearch,
     clearQuickFilters,

@@ -27,6 +27,8 @@ type TaskCardProps = {
   cardRef?: (el: HTMLDivElement | null) => void
   isDragging?: boolean
   projectName?: string
+  highlighted?: boolean
+  isComplete: boolean
 }
 
 // PolarTask Design System: 3-Level Priority System
@@ -58,7 +60,7 @@ const cardColorStyles: Record<string, string> = {
   emerald: "bg-emerald-50"
 }
 
-export default function TaskCard({ task, onClick, onDelete, onToggleComplete, onPointerDown, cardRef, isDragging = false, projectName }: TaskCardProps) {
+export default function TaskCard({ task, onClick, onDelete, onToggleComplete, onPointerDown, cardRef, isDragging = false, projectName, highlighted = false, isComplete }: TaskCardProps) {
   const { userDoc } = useUser()
   const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
   const { projects } = useProjects(userDoc?.activeWorkspaceId)
@@ -151,7 +153,10 @@ export default function TaskCard({ task, onClick, onDelete, onToggleComplete, on
       style={style}
       onPointerDown={onPointerDown}
       onClick={onClick}
-      className={`${cardBgColor} rounded-2xl p-3 border border-slate-200 shadow-elev-1 hover:shadow-elev-2 transition-shadow duration-d1 ease-standard cursor-grab active:cursor-grabbing relative animate-card-in`}
+      data-task-id={task.id}
+      className={`${cardBgColor} rounded-2xl p-3 border border-slate-200 ${
+        highlighted ? 'shadow-lg shadow-indigo-500/50 animate-subtle-pulse' : 'shadow-elev-1'
+      } hover:shadow-elev-2 transition-shadow duration-d1 ease-standard cursor-grab active:cursor-grabbing relative animate-card-in`}
     >
       {/* Header with Checkbox, Title and Menu */}
       <div className="flex items-center gap-2 mb-2">
@@ -160,13 +165,13 @@ export default function TaskCard({ task, onClick, onDelete, onToggleComplete, on
           <button
             onClick={handleToggleComplete}
             className={`flex-shrink-0 w-5 h-5 rounded border-2 flex items-center justify-center transition-all duration-d1 ${
-              task.status === "done"
+              isComplete
                 ? "bg-indigo-600 border-indigo-600"
                 : "border-slate-300 hover:border-indigo-400"
             }`}
-            title={task.status === "done" ? "Mark as incomplete" : "Mark as complete"}
+            title={isComplete ? "Mark as incomplete" : "Mark as complete"}
           >
-            {task.status === "done" && (
+            {isComplete && (
               <svg className="w-3 h-3 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
               </svg>

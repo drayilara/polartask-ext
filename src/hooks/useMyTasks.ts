@@ -61,8 +61,7 @@ function getDateSection(endDate: any): keyof TasksByDateSection {
 
 export function useMyTasks(
   workspaceId: string | null | undefined,
-  userId: string | null | undefined,
-  showCompleted: boolean = false
+  userId: string | null | undefined
 ): UseMyTasksReturn {
   const [tasksByDate, setTasksByDate] = useState<TasksByDateSection>({
     overdue: [],
@@ -119,12 +118,8 @@ export function useMyTasks(
             noDate: []
           }
 
-          // Filter tasks based on showCompleted flag
-          const activeTasks = showCompleted
-            ? tasksData
-            : tasksData.filter(task => task.status !== "done")
-
-          activeTasks.forEach((task) => {
+          // Group all tasks (filtering handled by parent filters)
+          tasksData.forEach((task) => {
             const section = getDateSection(task.endDate)
             grouped[section].push(task)
           })
@@ -168,7 +163,7 @@ export function useMyTasks(
     return () => {
       if (unsub) unsub()
     }
-  }, [workspaceId, userId, showCompleted])
+  }, [workspaceId, userId])
 
   return {
     tasksByDate,

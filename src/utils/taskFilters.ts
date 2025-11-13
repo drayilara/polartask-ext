@@ -1,6 +1,6 @@
 // src/utils/taskFilters.ts
 import type { TaskDoc } from "~/utils/db"
-import type { TaskFilterState, QuickFilterPreset } from "~/types/filters"
+import type { TaskFilterState, QuickFilterPreset, ProjectStatusCombo } from "~/types/filters"
 
 /**
  * Check if text contains search query (case-insensitive)
@@ -113,6 +113,31 @@ export function filterByProjects(tasks: TaskDoc[], projectIds: string[]): TaskDo
 }
 
 /**
+ * Filter by hierarchical project-status combinations (My Tasks view only)
+ * Each combo represents a project with specific statuses selected, or all statuses if empty array
+ */
+export function filterByHierarchicalProjectStatus(
+  tasks: TaskDoc[],
+  hierarchicalFilters: ProjectStatusCombo[]
+): TaskDoc[] {
+  if (hierarchicalFilters.length === 0) return tasks
+
+  return tasks.filter((task) => {
+    // Task matches if it matches ANY of the project-status combos (OR logic)
+    return hierarchicalFilters.some((combo) => {
+      // First check if project matches
+      if (task.projectId !== combo.projectId) return false
+
+      // If project matches and no specific statuses selected (empty array = all statuses)
+      if (combo.statuses.length === 0) return true
+
+      // If project matches, check if status matches
+      return combo.statuses.includes(task.status)
+    })
+  })
+}
+
+/**
  * Filter by tags
  */
 export function filterByTags(tasks: TaskDoc[], tags: string[]): TaskDoc[] {
@@ -209,7 +234,8 @@ export function filterByBooleanProps(
 export function applyAllFilters(
   tasks: TaskDoc[],
   filters: TaskFilterState,
-  currentUserId?: string
+  currentUserId?: string,
+  completionStatusIds: string[] = ["done"] // Default to "done" for backward compatibility
 ): TaskDoc[] {
   let filtered = tasks
 
@@ -223,9 +249,21 @@ export function applyAllFilters(
     filtered = applyQuickFilter(filtered, preset, currentUserId)
   })
 
-  // Apply status filter
-  if (filters.statusFilter.length > 0) {
-    filtered = filterByStatus(filtered, filters.statusFilter)
+  // Apply hierarchical project-status filter OR legacy filters (not both)
+  if (filters.filterMode === "hierarchical" && filters.hierarchicalFilters.length > 0) {
+    // Hierarchical mode: Apply combined project-status filter
+    filtered = filterByHierarchicalProjectStatus(filtered, filters.hierarchicalFilters)
+  } else {
+    // Legacy mode: Apply separate status and project filters
+    // Apply status filter
+    if (filters.statusFilter.length > 0) {
+      filtered = filterByStatus(filtered, filters.statusFilter)
+    }
+
+    // Apply project filter
+    if (filters.projectFilter.length > 0) {
+      filtered = filterByProjects(filtered, filters.projectFilter)
+    }
   }
 
   // Apply priority filter
@@ -236,11 +274,6 @@ export function applyAllFilters(
   // Apply assignee filter
   if (filters.assigneeFilter.length > 0) {
     filtered = filterByAssignees(filtered, filters.assigneeFilter)
-  }
-
-  // Apply project filter
-  if (filters.projectFilter.length > 0) {
-    filtered = filterByProjects(filtered, filters.projectFilter)
   }
 
   // Apply tag filter
@@ -256,11 +289,6 @@ export function applyAllFilters(
   // Apply boolean filters
   filtered = filterByBooleanProps(filtered, filters.hasSubtasks, filters.hasLinks, filters.hasEmails)
 
-  // Filter out "done" tasks if showDone is false
-  if (!filters.showDone) {
-    filtered = filtered.filter((task) => task.status !== "done")
-  }
-
   return filtered
 }
 
@@ -272,17 +300,24 @@ export function countActiveFilters(filters: TaskFilterState): number {
 
   if (filters.searchQuery.trim()) count++
   count += filters.quickFilters.length
-  if (filters.statusFilter.length > 0) count++
+
+  // Count hierarchical filters OR legacy filters (not both)
+  if (filters.filterMode === "hierarchical" && filters.hierarchicalFilters.length > 0) {
+    // Count each project-status combo as one filter
+    count += filters.hierarchicalFilters.length
+  } else {
+    // Legacy mode: count status and project filters separately
+    if (filters.statusFilter.length > 0) count++
+    if (filters.projectFilter.length > 0) count++
+  }
+
   if (filters.priorityFilter.length > 0) count++
   if (filters.assigneeFilter.length > 0) count++
-  if (filters.projectFilter.length > 0) count++
   if (filters.tagFilter.length > 0) count++
   if (filters.dateFilter !== "any") count++
   if (filters.hasSubtasks !== null) count++
   if (filters.hasLinks !== null) count++
   if (filters.hasEmails !== null) count++
-  // Only count if hiding completed (non-default state)
-  if (!filters.showDone) count++
 
   return count
 }

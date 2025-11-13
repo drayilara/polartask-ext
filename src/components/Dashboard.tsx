@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useMemo } from "react"
+import { useState, useCallback, useEffect, useMemo, useRef } from "react"
 import DashHeader from "./DashHeader"
 import DashProjects from "./DashProjects"
 import MyTasksView from "./MyTasksView"
@@ -19,15 +19,15 @@ import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
 import { useAuth } from "~/hooks/useAuth"
 import { useToast } from "~/hooks/useToast"
 import { track } from "~/utils/analytics"
-
-type ViewMode = "team" | "my-tasks"
+import { DEFAULT_STATUSES, type StatusDefinition } from "~/utils/db"
 
 export default function DashboardWrapper() {
   const [inviteModalOpen, setInviteModalOpen] = useState<boolean>(false)
   const [settingsModalOpen, setSettingsModalOpen] = useState<boolean>(false)
   const [helpModalOpen, setHelpModalOpen] = useState<boolean>(false)
   const [feedbackModalOpen, setFeedbackModalOpen] = useState<boolean>(false)
-  const [viewMode, setViewMode] = useState<ViewMode>("team")
+  const [viewMode, setViewMode] = useState<"team" | "my-tasks">("team")
+  const [highlightedTaskId, setHighlightedTaskId] = useState<string | null>(null)
 
   // User and workspaces
   const { userDoc } = useUser()
@@ -37,8 +37,12 @@ export default function DashboardWrapper() {
   const { projects, createProject, updateProject, deleteProject, setActiveProject } = useProjects(userDoc?.activeWorkspaceId)
   const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
 
-  // Filter controls
-  const filterControls = useTaskFilters()
+  // Filter controls - separate for each view to prevent spillage
+  const teamFilterControls = useTaskFilters()
+  const myTasksFilterControls = useTaskFilters()
+
+  // Use the appropriate filter controls based on current view
+  const filterControls = viewMode === "team" ? teamFilterControls : myTasksFilterControls
 
   // Check if current user is admin/owner for invite permissions
   const currentUserMember = useMemo(
@@ -46,6 +50,65 @@ export default function DashboardWrapper() {
     [members, userDoc?.uid]
   )
   const isAdmin = currentUserMember?.role === "owner" || currentUserMember?.role === "admin"
+
+  // Project state for header (lifted from DashProjects)
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null)
+
+  // Get active project's statuses for filters (Team View)
+  const activeProjectStatuses: StatusDefinition[] = useMemo(() => {
+    if (viewMode === "my-tasks" || !activeProjectId) {
+      return DEFAULT_STATUSES
+    }
+    const activeProject = projects.find((p) => p.id === activeProjectId)
+    return activeProject?.statuses ?? DEFAULT_STATUSES
+  }, [viewMode, activeProjectId, projects])
+
+  // Calculate dynamic statuses for My Tasks View based on selected projects
+  const myTasksStatuses: StatusDefinition[] = useMemo(() => {
+    if (viewMode !== "my-tasks") return DEFAULT_STATUSES
+
+    const selectedProjectIds = myTasksFilterControls.filters.projectFilter
+
+    if (selectedProjectIds.length === 0) {
+      // No projects selected - collect all unique statuses from all workspace projects
+      const statusMap = new Map<string, StatusDefinition>()
+      projects.forEach(project => {
+        const statuses = project.statuses ?? DEFAULT_STATUSES
+        statuses.forEach(status => {
+          if (!statusMap.has(status.id)) {
+            statusMap.set(status.id, status)
+          }
+        })
+      })
+      return Array.from(statusMap.values()).sort((a, b) => a.order - b.order)
+    } else {
+      // Projects selected - collect statuses only from selected projects
+      const statusMap = new Map<string, StatusDefinition>()
+      selectedProjectIds.forEach(projectId => {
+        const project = projects.find(p => p.id === projectId)
+        if (project) {
+          const statuses = project.statuses ?? DEFAULT_STATUSES
+          statuses.forEach(status => {
+            if (!statusMap.has(status.id)) {
+              statusMap.set(status.id, status)
+            }
+          })
+        }
+      })
+      return Array.from(statusMap.values()).sort((a, b) => a.order - b.order)
+    }
+  }, [viewMode, myTasksFilterControls.filters.projectFilter, projects])
+
+  // Determine which statuses to show in filters
+  const statusesForFilters = viewMode === "my-tasks" ? myTasksStatuses : activeProjectStatuses
+
+  // Calculate completion status IDs for Team View
+  const teamViewCompletionStatusIds = useMemo(() => {
+    if (viewMode !== "team" || !activeProjectId) return ["done"]
+    const activeProject = projects.find((p) => p.id === activeProjectId)
+    const statuses = activeProject?.statuses ?? DEFAULT_STATUSES
+    return statuses.filter((s) => s.isCompletionState).map((s) => s.id)
+  }, [viewMode, activeProjectId, projects])
 
   // State for task counts and tags (passed up from child components)
   const [taskCounts, setTaskCounts] = useState({ total: 0, filtered: 0 })
@@ -55,9 +118,6 @@ export default function DashboardWrapper() {
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null)
   const [workspaceModalState, setWorkspaceModalState] = useState<{ type: "create" | "edit" | "delete" | null; workspace?: { id: string; name: string } }>({ type: null })
   const [workspaceName, setWorkspaceName] = useState("")
-
-  // Project state for header (lifted from DashProjects)
-  const [activeProjectId, setActiveProjectId] = useState<string | null>(null)
   const [projectModalState, setProjectModalState] = useState<{ type: "create" | "edit" | "delete" | null; project?: { id: string; name: string } }>({ type: null })
   const [projectName, setProjectName] = useState("")
   const [lastCreatedProjectId, setLastCreatedProjectId] = useState<string | null>(null)
@@ -68,6 +128,30 @@ export default function DashboardWrapper() {
       setActiveWorkspaceId(userDoc.activeWorkspaceId)
     }
   }, [userDoc?.activeWorkspaceId])
+
+  // Clear highlighted task on user interaction
+  useEffect(() => {
+    if (!highlightedTaskId) return
+
+    const clearHighlight = () => setHighlightedTaskId(null)
+
+    // Delay listener attachment to prevent the notification click from immediately clearing the highlight
+    const listenerTimer = setTimeout(() => {
+      // Clear on click anywhere
+      document.addEventListener('click', clearHighlight)
+      // Clear on scroll
+      document.addEventListener('scroll', clearHighlight, true) // Use capture to catch scrolls in containers
+      // Clear on keypress
+      document.addEventListener('keydown', clearHighlight)
+    }, 100)
+
+    return () => {
+      clearTimeout(listenerTimer)
+      document.removeEventListener('click', clearHighlight)
+      document.removeEventListener('scroll', clearHighlight, true)
+      document.removeEventListener('keydown', clearHighlight)
+    }
+  }, [highlightedTaskId])
 
   // Memoize callbacks to prevent infinite loops
   const handleTaskCountsChange = useCallback((counts: { total: number; filtered: number }) => {
@@ -105,30 +189,59 @@ export default function DashboardWrapper() {
     hardLogOut()
   }
 
-  const handleViewModeChange = (mode: ViewMode) => {
+  const handleViewModeChange = (mode: "team" | "my-tasks") => {
     setViewMode(mode)
 
-    // Track view switch
-    if (activeWorkspaceId) {
-      track.viewSwitched(
-        mode === 'my-tasks' ? 'myTasks' : 'team',
-        activeWorkspaceId
-      )
+    // Clear filters for the destination view to prevent spillage
+    if (mode === "team") {
+      teamFilterControls.clearAllFilters()
+    } else {
+      myTasksFilterControls.clearAllFilters()
     }
+
+    // Track view switch
+    track.viewSwitched(
+      mode === 'my-tasks' ? 'myTasks' : 'team',
+      activeWorkspaceId
+    )
   }
 
   const handleProjectChange = useCallback(async (projectId: string) => {
     if (!userDoc?.uid || !activeWorkspaceId) return
-    setActiveProjectId(projectId)
+
     try {
+      setActiveProjectId(projectId)
       await setActiveProject(activeWorkspaceId, userDoc.uid, projectId)
+
+      // Validate and clean status filters for the new project
+      const newProject = projects.find((p) => p.id === projectId)
+      if (newProject && viewMode === "team") {
+        const validStatusIds = new Set(
+          (newProject.statuses ?? DEFAULT_STATUSES).map((s) => s.id)
+        )
+
+        // Get current status filters
+        const currentStatusFilters = teamFilterControls.filters.statusFilter
+
+        // Find invalid statuses (those that don't exist in the new project)
+        const invalidStatuses = currentStatusFilters.filter(
+          (statusId) => !validStatusIds.has(statusId)
+        )
+
+        // Remove invalid status filters
+        if (invalidStatuses.length > 0) {
+          invalidStatuses.forEach((statusId) => {
+            teamFilterControls.toggleStatus(statusId)
+          })
+        }
+      }
 
       // Track project switch
       track.projectSwitched(projectId, activeWorkspaceId)
     } catch (error) {
       console.error("Failed to set active project:", error)
     }
-  }, [userDoc?.uid, activeWorkspaceId, setActiveProject])
+  }, [userDoc?.uid, activeWorkspaceId, setActiveProject, projects, teamFilterControls, viewMode])
 
   const handleAddProject = useCallback(() => {
     setProjectName("")
@@ -641,6 +754,7 @@ export default function DashboardWrapper() {
           totalTaskCount={taskCounts.total}
           filteredTaskCount={taskCounts.filtered}
           availableTags={availableTags}
+          statuses={statusesForFilters}
           activeWorkspaceId={activeWorkspaceId}
           onWorkspaceChange={handleWorkspaceChange}
           onAddWorkspace={handleAddWorkspace}
@@ -655,9 +769,13 @@ export default function DashboardWrapper() {
           projects={projects}
           userDoc={userDoc}
           isAdmin={isAdmin}
+          onHighlightTask={setHighlightedTaskId}
         />
 
-        <ActiveFilterBadges filterControls={filterControls} />
+        <ActiveFilterBadges
+          filterControls={filterControls}
+          statuses={viewMode === "my-tasks" ? myTasksStatuses : activeProjectStatuses}
+        />
 
         {viewMode === "team" ? (
           <DashProjects
@@ -668,6 +786,8 @@ export default function DashboardWrapper() {
             onActiveProjectIdChange={setActiveProjectId}
             projectModalState={projectModalState}
             onProjectModalStateChange={setProjectModalState}
+            highlightedTaskId={highlightedTaskId}
+            completionStatusIds={teamViewCompletionStatusIds}
           />
         ) : (
           <MyTasksView
@@ -677,6 +797,8 @@ export default function DashboardWrapper() {
             projectModalState={projectModalState}
             onProjectModalStateChange={setProjectModalState}
             lastCreatedProjectId={lastCreatedProjectId}
+            highlightedTaskId={highlightedTaskId}
+            statuses={myTasksStatuses}
           />
         )}
 

@@ -4,7 +4,8 @@ import { Disclosure } from "@headlessui/react"
 import Modal from "./Modal"
 import { useUser } from "~/hooks/useUser"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
-import type { TaskStatus, TaskPriority, SubtaskDoc, LinkDoc, MailAttachmentDoc, TaskDoc } from "~/utils/db"
+import type { TaskStatus, TaskPriority, SubtaskDoc, LinkDoc, MailAttachmentDoc, TaskDoc, StatusDefinition } from "~/utils/db"
+import { DEFAULT_STATUSES } from "~/utils/db"
 
 /* ---------- Keyframe Animations ---------- */
 const styleSheet = document.createElement("style")
@@ -71,6 +72,7 @@ type CreateTaskModalProps = {
   task?: TaskDoc | null // Optional task for edit mode
   projects?: Array<{ id: string; name: string }> // Optional projects list (for My Tasks view)
   defaultProjectId?: string | null // Pre-selected project
+  statuses?: StatusDefinition[] // Optional status definitions (dynamic system)
   onClose: () => void
   onCreate: (data: TaskFormData & { projectId?: string }) => Promise<void>
   onUpdate?: (taskId: string, data: Partial<TaskFormData>) => Promise<void>
@@ -82,6 +84,7 @@ export default function CreateTaskModal({
   task,
   projects,
   defaultProjectId,
+  statuses = DEFAULT_STATUSES, // Default to standard 3 statuses
   onClose,
   onCreate,
   onUpdate
@@ -813,9 +816,11 @@ export default function CreateTaskModal({
                 onChange={(e) => setTaskStatus(e.target.value as TaskStatus)}
                 className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400"
               >
-                <option value="not_started">Not Started</option>
-                <option value="in_progress">In Progress</option>
-                <option value="done">Done</option>
+                {statuses.sort((a, b) => a.order - b.order).map((statusDef) => (
+                  <option key={statusDef.id} value={statusDef.id}>
+                    {statusDef.label}
+                  </option>
+                ))}
               </select>
             </label>
 

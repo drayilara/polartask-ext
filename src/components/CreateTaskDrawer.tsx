@@ -4,7 +4,8 @@ import { Disclosure } from "@headlessui/react"
 import { Drawer } from "./Drawer"
 import { useUser } from "~/hooks/useUser"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
-import type { TaskStatus, TaskPriority, SubtaskDoc, LinkDoc, MailAttachmentDoc, TaskDoc } from "~/utils/db"
+import type { TaskStatus, TaskPriority, SubtaskDoc, LinkDoc, MailAttachmentDoc, TaskDoc, StatusDefinition, ProjectDoc } from "~/utils/db"
+import { DEFAULT_STATUSES } from "~/utils/db"
 
 /* ---------- Keyframe Animations ---------- */
 const styleSheet = document.createElement("style")
@@ -70,8 +71,9 @@ type CreateTaskDrawerProps = {
   visible?: boolean // Controls visual visibility when mounted
   status: TaskStatus
   task?: TaskDoc | null // Optional task for edit mode
-  projects?: Array<{ id: string; name: string }> // Optional projects list (for My Tasks view)
+  projects?: ProjectDoc[] // Optional projects list (for My Tasks view)
   defaultProjectId?: string | null // Pre-selected project
+  statuses?: StatusDefinition[] // Optional status definitions (dynamic system)
   onClose: () => void
   onCreate: (data: TaskFormData & { projectId?: string }) => Promise<void>
   onUpdate?: (taskId: string, data: Partial<TaskFormData>) => Promise<void>
@@ -85,6 +87,7 @@ export default function CreateTaskDrawer({
   task,
   projects,
   defaultProjectId,
+  statuses = DEFAULT_STATUSES, // Default to standard 3 statuses
   onClose,
   onCreate,
   onUpdate,
@@ -195,6 +198,41 @@ export default function CreateTaskDrawer({
       setTaskStatus(status)
     }
   }, [status, task, open])
+
+  // Compute available statuses based on selected project (My Tasks view)
+  const availableStatuses = useMemo(() => {
+    // In edit mode or Team View (no projects prop), use passed statuses
+    if (task || !projects || projects.length === 0) {
+      return statuses
+    }
+
+    // In create mode for My Tasks: show statuses from selected project only
+    if (!selectedProjectId) {
+      // No project selected yet - return empty array to disable status dropdown
+      return []
+    }
+
+    const selectedProject = projects.find(p => p.id === selectedProjectId)
+    return selectedProject?.statuses ?? DEFAULT_STATUSES
+  }, [selectedProjectId, projects, statuses, task])
+
+  // Auto-reset status when project changes (create mode only)
+  useEffect(() => {
+    if (!task && selectedProjectId && projects) {
+      // Check if current status exists in newly selected project
+      const selectedProject = projects.find(p => p.id === selectedProjectId)
+      const projectStatuses = selectedProject?.statuses ?? DEFAULT_STATUSES
+      const statusExists = projectStatuses.some(s => s.id === taskStatus)
+
+      if (!statusExists) {
+        // Current status doesn't exist in new project - reset to first non-completion status
+        const firstStatus = projectStatuses.find(s => !s.isCompletionState) || projectStatuses[0]
+        if (firstStatus) {
+          setTaskStatus(firstStatus.id)
+        }
+      }
+    }
+  }, [selectedProjectId, projects, task])
 
   // Subtask handlers
   const addSubtask = () => {
@@ -842,11 +880,18 @@ export default function CreateTaskDrawer({
             <select
               value={taskStatus}
               onChange={(e) => setTaskStatus(e.target.value as TaskStatus)}
-              className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400"
+              disabled={!task && projects && projects.length > 0 && availableStatuses.length === 0}
+              className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400 disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
             >
-              <option value="not_started">Not Started</option>
-              <option value="in_progress">In Progress</option>
-              <option value="done">Done</option>
+              {availableStatuses.length === 0 ? (
+                <option value="">Select a project first</option>
+              ) : (
+                availableStatuses.sort((a, b) => a.order - b.order).map((statusDef) => (
+                  <option key={statusDef.id} value={statusDef.id}>
+                    {statusDef.label}
+                  </option>
+                ))
+              )}
             </select>
           </label>
         </div>

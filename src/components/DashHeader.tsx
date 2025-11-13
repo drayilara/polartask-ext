@@ -1,9 +1,12 @@
+import { useState } from "react"
 import { Info } from "lucide-react"
 import SearchFilterBar from "./SearchFilterBar"
 import FeedbackDropdown from "./FeedbackDropdown"
 import UserProfileDropdown from "./UserProfileDropdown"
 import ProjectDropdown from "./ProjectDropdown"
 import WorkspaceDropdown from "./WorkspaceDropdown"
+import { NotificationIcon } from "./NotificationIcon"
+import { NotificationDrawer } from "./NotificationDrawer"
 import {
   Tooltip,
   TooltipContent,
@@ -12,8 +15,10 @@ import {
 } from "~/components/ui/tooltip"
 import type { UseTaskFiltersReturn } from "~/hooks/useTaskFilters"
 import type { WorkspaceWithRole } from "~/hooks/useWorkspaces"
+import type { StatusDefinition } from "~/utils/db"
 import { useWorkspace } from "~/hooks/useWorkspace"
 import { useShadowRoot } from "~/context/ShadowRootContext"
+import type { NotificationDoc } from "~/types/notifications"
 
 type DashHeaderProps = {
   onInviteMemberClick: () => void
@@ -27,6 +32,7 @@ type DashHeaderProps = {
   totalTaskCount: number
   filteredTaskCount: number
   availableTags: string[]
+  statuses: StatusDefinition[]
   activeWorkspaceId: string | null
   onWorkspaceChange: (workspaceId: string) => void
   onAddWorkspace: () => void
@@ -41,6 +47,7 @@ type DashHeaderProps = {
   projects: Array<{ id: string; name: string }>
   userDoc: any
   isAdmin: boolean
+  onHighlightTask: (taskId: string) => void
 }
 
 export default function DashHeader({
@@ -55,6 +62,7 @@ export default function DashHeader({
   totalTaskCount,
   filteredTaskCount,
   availableTags,
+  statuses,
   activeWorkspaceId,
   onWorkspaceChange,
   onAddWorkspace,
@@ -68,14 +76,29 @@ export default function DashHeader({
   onDeleteProject,
   projects,
   userDoc,
-  isAdmin
+  isAdmin,
+  onHighlightTask
 }: DashHeaderProps) {
+  // Notification drawer state
+  const [notificationDrawerOpen, setNotificationDrawerOpen] = useState(false)
 
   // Get workspace info for My Tasks view
   const { workspace } = useWorkspace(userDoc?.activeWorkspaceId)
 
   // Get Shadow DOM reference for tooltips
   const shadowRoot = useShadowRoot()
+
+  // Handle notification click - navigate to task
+  const handleNotificationClick = (notification: NotificationDoc) => {
+    if (notification.taskId && notification.projectId) {
+      // Switch to team view and set the project
+      onViewModeChange("team")
+      onProjectChange(notification.projectId)
+
+      // Highlight the task
+      onHighlightTask(notification.taskId)
+    }
+  }
 
   return (
     <>
@@ -92,7 +115,7 @@ export default function DashHeader({
           )}
         </div>
 
-        {/* Action Bar - search, filters, feedback, settings */}
+        {/* Action Bar - search, filters, notifications, feedback, settings */}
         <div className="ml-auto flex items-center gap-2 flex-shrink-0">
           <SearchFilterBar
             filterControls={filterControls}
@@ -100,7 +123,9 @@ export default function DashHeader({
             totalTaskCount={totalTaskCount}
             filteredTaskCount={filteredTaskCount}
             availableTags={availableTags}
+            statuses={statuses}
           />
+          <NotificationIcon onClick={() => setNotificationDrawerOpen(true)} />
           <FeedbackDropdown
             onGetHelpClick={onGetHelpClick}
             onGiveFeedbackClick={onGiveFeedbackClick}
@@ -218,6 +243,13 @@ export default function DashHeader({
         </div>
       </div>
     </header>
+
+    {/* Notification Drawer */}
+    <NotificationDrawer
+      isOpen={notificationDrawerOpen}
+      onClose={() => setNotificationDrawerOpen(false)}
+      onNotificationClick={handleNotificationClick}
+    />
     </>
   )
 }

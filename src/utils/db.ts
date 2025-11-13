@@ -55,6 +55,33 @@ export type ClaimInviteResult = ClaimInviteResultOk | ClaimInviteResultErr
 // -----------------
 // Projects
 // -----------------
+export type ColumnConfig = {
+  not_started: string
+  in_progress: string
+  done: string
+}
+
+const DEFAULT_COLUMN_NAMES: ColumnConfig = {
+  not_started: "Not Started",
+  in_progress: "In Progress",
+  done: "Done"
+}
+
+// New flexible status system
+export type StatusDefinition = {
+  id: string
+  label: string
+  order: number
+  isCompletionState: boolean
+  color?: string
+}
+
+export const DEFAULT_STATUSES: StatusDefinition[] = [
+  { id: "not_started", label: "Not Started", order: 0, isCompletionState: false },
+  { id: "in_progress", label: "In Progress", order: 1, isCompletionState: false },
+  { id: "done", label: "Done", order: 2, isCompletionState: true }
+]
+
 export type ProjectDoc = {
   id: string
   name: string
@@ -64,12 +91,14 @@ export type ProjectDoc = {
   isDefault: boolean
   createdAt: any
   updatedAt: any
+  columnNames?: ColumnConfig  // Deprecated: kept for backward compatibility
+  statuses?: StatusDefinition[]  // New: flexible status system
 }
 
 // -----------------
 // Tasks
 // -----------------
-export type TaskStatus = "not_started" | "in_progress" | "done"
+export type TaskStatus = string // Changed from union type to support dynamic statuses
 export type TaskPriority = "standard" | "priority" | "urgent"
 
 export type SubtaskDoc = {
@@ -119,8 +148,6 @@ export type TaskDoc = {
   createdAt: any
   updatedAt: any
   completedAt: any
-  lastDueSoonNotificationAt: any
-  lastOverdueNotificationAt: any
   isArchived: boolean
   capturedBy?: string        // User ID who captured task from email
   capturedAt?: any           // Timestamp when task was captured
@@ -420,19 +447,7 @@ export async function ensurePrimaryWorkspace(db: Firestore, user: User): Promise
             onRemovedFromTask: true,
             onCreatedTaskCompleted: true,
             onAssignedTaskCompleted: false,
-            onTaskDueSoon: true,
-            onTaskOverdue: true,
             onAssignedTaskUpdated: false
-          },
-          inApp: {
-            enabled: true,
-            onAssignedToTask: true,
-            onRemovedFromTask: true,
-            onCreatedTaskCompleted: true,
-            onAssignedTaskCompleted: true,
-            onTaskDueSoon: true,
-            onTaskOverdue: true,
-            onAssignedTaskUpdated: true
           }
         },
         createdAt: u?.createdAt ?? serverTimestamp(),
@@ -585,6 +600,359 @@ export async function updateProject(
     },
     { merge: true }
   )
+}
+
+export async function updateProjectColumnNames(
+  db: Firestore,
+  workspaceId: string,
+  projectId: string,
+  columnNames: Partial<ColumnConfig>
+): Promise<void> {
+  const projectRef = doc(db, `workspaces/${workspaceId}/projects/${projectId}`)
+
+  // Fetch current project data
+  const projectSnap = await getDoc(projectRef)
+
+  if (!projectSnap.exists()) {
+    throw new Error('Project not found')
+  }
+
+  const projectData = projectSnap.data()
+  // Use defaults if columnNames doesn't exist, ensuring all fields are present
+  const existingColumnNames = projectData.columnNames || DEFAULT_COLUMN_NAMES
+
+  // Merge existing with new column names
+  const updatedColumnNames = {
+    ...existingColumnNames,
+    ...columnNames
+  }
+
+  // Update with merged data
+  await setDoc(
+    projectRef,
+    {
+      columnNames: updatedColumnNames,
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  )
+}
+
+// -----------------
+// Status Management (New flexible system)
+// -----------------
+
+/**
+ * Add a new status to a project
+ * Admin/owner only
+ */
+export async function addProjectStatus(
+  db: Firestore,
+  workspaceId: string,
+  projectId: string,
+  requestingUserId: string,
+  label: string,
+  isCompletionState: boolean = false
+): Promise<string> {
+  // PERMISSION CHECK: Verify user is owner or admin
+  await verifyAdminPermission(db, workspaceId, requestingUserId)
+
+  const projectRef = doc(db, `workspaces/${workspaceId}/projects/${projectId}`)
+  const projectSnap = await getDoc(projectRef)
+
+  if (!projectSnap.exists()) {
+    throw new Error('Project not found')
+  }
+
+  const projectData = projectSnap.data()
+  const existingStatuses = projectData.statuses || DEFAULT_STATUSES
+
+  // Validate label uniqueness
+  if (existingStatuses.some((s: StatusDefinition) => s.label.toLowerCase() === label.toLowerCase())) {
+    throw new Error('A status with this name already exists')
+  }
+
+  // Generate new status ID
+  const newStatusId = `status_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
+
+  // Create new status
+  const newStatus: StatusDefinition = {
+    id: newStatusId,
+    label,
+    order: existingStatuses.length,
+    isCompletionState
+  }
+
+  // If this is a completion state, unmark all other completion states
+  const updatedStatuses = isCompletionState
+    ? [...existingStatuses.map((s: StatusDefinition) => ({ ...s, isCompletionState: false })), newStatus]
+    : [...existingStatuses, newStatus]
+
+  await setDoc(
+    projectRef,
+    {
+      statuses: updatedStatuses,
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  )
+
+  return newStatusId
+}
+
+/**
+ * Update a status label
+ * Admin/owner only
+ */
+export async function updateProjectStatus(
+  db: Firestore,
+  workspaceId: string,
+  projectId: string,
+  requestingUserId: string,
+  statusId: string,
+  updates: { label?: string; color?: string }
+): Promise<void> {
+  // PERMISSION CHECK: Verify user is owner or admin
+  await verifyAdminPermission(db, workspaceId, requestingUserId)
+
+  const projectRef = doc(db, `workspaces/${workspaceId}/projects/${projectId}`)
+  const projectSnap = await getDoc(projectRef)
+
+  if (!projectSnap.exists()) {
+    throw new Error('Project not found')
+  }
+
+  const projectData = projectSnap.data()
+  const existingStatuses = projectData.statuses || DEFAULT_STATUSES
+
+  const statusIndex = existingStatuses.findIndex((s: StatusDefinition) => s.id === statusId)
+  if (statusIndex === -1) {
+    throw new Error('Status not found')
+  }
+
+  // Validate label uniqueness if updating label
+  if (updates.label) {
+    const labelExists = existingStatuses.some(
+      (s: StatusDefinition, idx: number) =>
+        idx !== statusIndex && s.label.toLowerCase() === updates.label!.toLowerCase()
+    )
+    if (labelExists) {
+      throw new Error('A status with this name already exists')
+    }
+  }
+
+  const updatedStatuses = existingStatuses.map((s: StatusDefinition, idx: number) =>
+    idx === statusIndex ? { ...s, ...updates } : s
+  )
+
+  await setDoc(
+    projectRef,
+    {
+      statuses: updatedStatuses,
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  )
+}
+
+/**
+ * Toggle completion state for a status
+ * Admin/owner only
+ */
+export async function toggleStatusCompletion(
+  db: Firestore,
+  workspaceId: string,
+  projectId: string,
+  requestingUserId: string,
+  statusId: string
+): Promise<void> {
+  // PERMISSION CHECK: Verify user is owner or admin
+  await verifyAdminPermission(db, workspaceId, requestingUserId)
+
+  const projectRef = doc(db, `workspaces/${workspaceId}/projects/${projectId}`)
+  const projectSnap = await getDoc(projectRef)
+
+  if (!projectSnap.exists()) {
+    throw new Error('Project not found')
+  }
+
+  const projectData = projectSnap.data()
+  const existingStatuses = projectData.statuses || DEFAULT_STATUSES
+
+  const targetStatus = existingStatuses.find((s: StatusDefinition) => s.id === statusId)
+  if (!targetStatus) {
+    throw new Error('Status not found')
+  }
+
+  // Toggle completion state
+  const newCompletionState = !targetStatus.isCompletionState
+
+  // Update statuses: unmark all others if marking this one as completion
+  const updatedStatuses = existingStatuses.map((s: StatusDefinition) => {
+    if (s.id === statusId) {
+      return { ...s, isCompletionState: newCompletionState }
+    }
+    // Unmark other completion states if we're marking this one
+    if (newCompletionState && s.isCompletionState) {
+      return { ...s, isCompletionState: false }
+    }
+    return s
+  })
+
+  await setDoc(
+    projectRef,
+    {
+      statuses: updatedStatuses,
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  )
+}
+
+/**
+ * Delete a status and migrate tasks to another status
+ * Admin/owner only
+ */
+export async function deleteProjectStatus(
+  db: Firestore,
+  workspaceId: string,
+  projectId: string,
+  requestingUserId: string,
+  statusIdToDelete: string,
+  migrateToStatusId: string
+): Promise<void> {
+  // PERMISSION CHECK: Verify user is owner or admin
+  await verifyAdminPermission(db, workspaceId, requestingUserId)
+
+  // Validate we're not deleting the last status
+  const projectRef = doc(db, `workspaces/${workspaceId}/projects/${projectId}`)
+  const projectSnap = await getDoc(projectRef)
+
+  if (!projectSnap.exists()) {
+    throw new Error('Project not found')
+  }
+
+  const projectData = projectSnap.data()
+  const existingStatuses = projectData.statuses || DEFAULT_STATUSES
+
+  if (existingStatuses.length <= 1) {
+    throw new Error('Cannot delete the last status')
+  }
+
+  if (statusIdToDelete === migrateToStatusId) {
+    throw new Error('Cannot migrate to the same status being deleted')
+  }
+
+  const statusToDelete = existingStatuses.find((s: StatusDefinition) => s.id === statusIdToDelete)
+  if (!statusToDelete) {
+    throw new Error('Status to delete not found')
+  }
+
+  const migrateToStatus = existingStatuses.find((s: StatusDefinition) => s.id === migrateToStatusId)
+  if (!migrateToStatus) {
+    throw new Error('Migration target status not found')
+  }
+
+  // Get all tasks with the status to delete
+  const tasksRef = collection(db, `workspaces/${workspaceId}/projects/${projectId}/tasks`)
+  const tasksQuery = query(tasksRef, where("status", "==", statusIdToDelete))
+  const tasksSnapshot = await getDocs(tasksQuery)
+
+  // Execute in transaction
+  await runTransaction(db, async (transaction) => {
+    // Migrate all tasks to new status
+    tasksSnapshot.forEach((taskDoc) => {
+      transaction.update(taskDoc.ref, {
+        status: migrateToStatusId,
+        updatedAt: serverTimestamp()
+      })
+    })
+
+    // Remove status from project
+    const updatedStatuses = existingStatuses
+      .filter((s: StatusDefinition) => s.id !== statusIdToDelete)
+      .map((s: StatusDefinition, idx: number) => ({ ...s, order: idx })) // Reorder
+
+    transaction.update(projectRef, {
+      statuses: updatedStatuses,
+      updatedAt: serverTimestamp()
+    })
+  })
+}
+
+/**
+ * Reorder statuses
+ * Admin/owner only
+ */
+export async function reorderProjectStatuses(
+  db: Firestore,
+  workspaceId: string,
+  projectId: string,
+  requestingUserId: string,
+  newOrder: string[] // Array of status IDs in new order
+): Promise<void> {
+  // PERMISSION CHECK: Verify user is owner or admin
+  await verifyAdminPermission(db, workspaceId, requestingUserId)
+
+  const projectRef = doc(db, `workspaces/${workspaceId}/projects/${projectId}`)
+  const projectSnap = await getDoc(projectRef)
+
+  if (!projectSnap.exists()) {
+    throw new Error('Project not found')
+  }
+
+  const projectData = projectSnap.data()
+  const existingStatuses = projectData.statuses || DEFAULT_STATUSES
+
+  // Validate that all status IDs are present
+  if (newOrder.length !== existingStatuses.length) {
+    throw new Error('Invalid reorder: must include all statuses')
+  }
+
+  const existingIds = new Set(existingStatuses.map((s: StatusDefinition) => s.id))
+  const newIds = new Set(newOrder)
+  if (![...existingIds].every(id => newIds.has(id))) {
+    throw new Error('Invalid reorder: status IDs do not match')
+  }
+
+  // Create map for quick lookup
+  const statusMap = new Map(existingStatuses.map((s: StatusDefinition) => [s.id, s]))
+
+  // Reorder statuses
+  const reorderedStatuses = newOrder.map((id, index) => ({
+    ...statusMap.get(id)!,
+    order: index
+  }))
+
+  await setDoc(
+    projectRef,
+    {
+      statuses: reorderedStatuses,
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  )
+}
+
+/**
+ * Helper: Verify admin permission
+ */
+async function verifyAdminPermission(
+  db: Firestore,
+  workspaceId: string,
+  userId: string
+): Promise<void> {
+  const memberRef = doc(db, `workspaces/${workspaceId}/members/${userId}`)
+  const memberSnap = await getDoc(memberRef)
+
+  if (!memberSnap.exists()) {
+    throw new Error('Permission denied: User is not a workspace member')
+  }
+
+  const memberRole = memberSnap.data().role
+  if (memberRole !== 'owner' && memberRole !== 'admin') {
+    throw new Error('Permission denied: Only workspace owners and admins can manage statuses')
+  }
 }
 
 export async function deleteProject(
@@ -1063,6 +1431,142 @@ export async function logInviteFailure(
       read: false
     }
   )
+}
+
+/**
+ * Create an in-app notification for a user
+ */
+export async function createInAppNotification(
+  db: Firestore,
+  workspaceId: string,
+  userId: string,
+  notification: {
+    type: string
+    taskId?: string
+    taskTitle?: string
+    projectId?: string
+    workspaceId: string
+    actorId?: string
+    actorName?: string
+    changes?: any[]
+    eventId: string
+    metadata?: Record<string, any>
+  }
+): Promise<string> {
+  console.log('[createInAppNotification] START', {
+    workspaceId,
+    userId,
+    type: notification.type,
+    taskId: notification.taskId,
+    taskTitle: notification.taskTitle,
+    projectId: notification.projectId,
+    eventId: notification.eventId
+  })
+
+  try {
+    const notifRef = doc(collection(db, `workspaces/${workspaceId}/members/${userId}/notifications`))
+    const path = `workspaces/${workspaceId}/members/${userId}/notifications/${notifRef.id}`
+
+    console.log('[createInAppNotification] Firestore path:', path)
+
+    // Filter out undefined values to prevent Firestore errors
+    const docData = Object.fromEntries(
+      Object.entries({
+        ...notification,
+        read: false,
+        createdAt: serverTimestamp()
+      }).filter(([_, value]) => value !== undefined)
+    )
+
+    console.log('[createInAppNotification] Document data:', {
+      type: docData.type,
+      taskId: docData.taskId,
+      taskTitle: docData.taskTitle,
+      projectId: docData.projectId,
+      workspaceId: docData.workspaceId,
+      actorId: docData.actorId,
+      actorName: docData.actorName,
+      eventId: docData.eventId,
+      read: docData.read,
+      hasChanges: !!docData.changes,
+      changesCount: docData.changes?.length
+    })
+
+    await setDoc(notifRef, docData)
+
+    console.log('[createInAppNotification] SUCCESS - Document created:', {
+      docId: notifRef.id,
+      path,
+      workspaceId,
+      userId,
+      type: notification.type
+    })
+
+    return notifRef.id
+  } catch (error) {
+    console.error('[createInAppNotification] ERROR:', error, {
+      workspaceId,
+      userId,
+      type: notification.type,
+      taskId: notification.taskId,
+      errorMessage: error instanceof Error ? error.message : String(error),
+      errorCode: (error as any)?.code,
+      errorStack: error instanceof Error ? error.stack : undefined
+    })
+    throw error
+  }
+}
+
+/**
+ * Mark a notification as read
+ */
+export async function markNotificationAsRead(
+  db: Firestore,
+  workspaceId: string,
+  userId: string,
+  notificationId: string
+): Promise<void> {
+  await setDoc(
+    doc(db, `workspaces/${workspaceId}/members/${userId}/notifications/${notificationId}`),
+    { read: true },
+    { merge: true }
+  )
+}
+
+/**
+ * Mark all notifications as read for a user
+ */
+export async function markAllNotificationsAsRead(
+  db: Firestore,
+  workspaceId: string,
+  userId: string
+): Promise<void> {
+  const notificationsRef = collection(db, `workspaces/${workspaceId}/members/${userId}/notifications`)
+  const unreadQuery = query(notificationsRef, where("read", "==", false))
+  const snapshot = await getDocs(unreadQuery)
+
+  if (snapshot.empty) return
+
+  const batch = writeBatch(db)
+  snapshot.docs.forEach((doc) => {
+    batch.update(doc.ref, { read: true })
+  })
+
+  await batch.commit()
+}
+
+/**
+ * Delete a notification
+ */
+export async function deleteNotification(
+  db: Firestore,
+  workspaceId: string,
+  userId: string,
+  notificationId: string
+): Promise<void> {
+  await writeBatch(db)
+    .delete(doc(db, `workspaces/${workspaceId}/members/${userId}/notifications/${notificationId}`))
+    .commit()
 }
 
 
