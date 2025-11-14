@@ -62,6 +62,46 @@ const tabs: Tab[] = [
   }
 ]
 
+/* ---------- Content Components ---------- */
+
+function AccountContent() {
+  return (
+    <div className="max-w-2xl">
+      <h2 className="text-lg font-semibold text-slate-900 mb-6">Account</h2>
+      <div className="rounded-2xl border border-slate-200 bg-white p-6">
+        <AccountSection />
+      </div>
+    </div>
+  )
+}
+
+function WorkspaceContent() {
+  return (
+    <div className="max-w-2xl">
+      <h2 className="text-lg font-semibold text-slate-900 mb-6">Workspace</h2>
+      <WorkspaceGeneralSection />
+    </div>
+  )
+}
+
+function PeopleContent() {
+  return (
+    <div className="max-w-2xl">
+      <h2 className="text-lg font-semibold text-slate-900 mb-6">People</h2>
+      <PeopleManagementSection />
+    </div>
+  )
+}
+
+function NotificationsContent() {
+  return (
+    <div className="max-w-2xl">
+      <h2 className="text-lg font-semibold text-slate-900 mb-6">Notifications</h2>
+      <NotificationsSection />
+    </div>
+  )
+}
+
 export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
   const [activeTab, setActiveTab] = useState<TabId>("account")
 
@@ -151,45 +191,5 @@ export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
         </div>
       </div>
     </Drawer>
-  )
-}
-
-/* ---------- Content Components ---------- */
-
-function AccountContent() {
-  return (
-    <div className="max-w-2xl">
-      <h2 className="text-lg font-semibold text-slate-900 mb-6">Account</h2>
-      <div className="rounded-2xl border border-slate-200 bg-white p-6">
-        <AccountSection />
-      </div>
-    </div>
-  )
-}
-
-function WorkspaceContent() {
-  return (
-    <div className="max-w-2xl">
-      <h2 className="text-lg font-semibold text-slate-900 mb-6">Workspace</h2>
-      <WorkspaceGeneralSection />
-    </div>
-  )
-}
-
-function PeopleContent() {
-  return (
-    <div className="max-w-2xl">
-      <h2 className="text-lg font-semibold text-slate-900 mb-6">People</h2>
-      <PeopleManagementSection />
-    </div>
-  )
-}
-
-function NotificationsContent() {
-  return (
-    <div className="max-w-2xl">
-      <h2 className="text-lg font-semibold text-slate-900 mb-6">Notifications</h2>
-      <NotificationsSection />
-    </div>
   )
 }

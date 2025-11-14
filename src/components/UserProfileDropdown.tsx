@@ -1,19 +1,17 @@
 // UserProfileDropdown.tsx
 import { Menu } from "@headlessui/react"
 import { useRef, useState } from "react"
-import { Settings, LogOut } from "lucide-react"
+import { LogOut } from "lucide-react"
 import Portal from "./Portal"
 import { useCurrentUserRole } from "~/hooks/useCurrentUserRole"
 
 type UserProfileDropdownProps = {
   userDoc: any
-  onSettingsClick: () => void
   onLogOut: () => void
 }
 
 export default function UserProfileDropdown({
   userDoc,
-  onSettingsClick,
   onLogOut
 }: UserProfileDropdownProps) {
   const buttonRef = useRef<HTMLButtonElement>(null)
@@ -110,24 +108,6 @@ export default function UserProfileDropdown({
                       </p>
                     </div>
                   </div>
-
-                  {/* Divider */}
-                  <div className="border-t border-slate-200 my-1" />
-
-                  {/* Settings */}
-                  <Menu.Item>
-                    {({ active }) => (
-                      <button
-                        onClick={onSettingsClick}
-                        className={`w-full px-3 py-2 text-left text-sm flex items-center gap-2 transition-colors duration-[var(--motion-d1)] ${
-                          active ? "bg-indigo-50 text-slate-900" : "text-slate-600"
-                        }`}
-                      >
-                        <Settings className="w-4 h-4" />
-                        Settings
-                      </button>
-                    )}
-                  </Menu.Item>
 
                   {/* Divider */}
                   <div className="border-t border-slate-200 my-1" />

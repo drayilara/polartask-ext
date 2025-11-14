@@ -108,7 +108,7 @@ export default function KanbanColumn({
               {/* Custom tooltip */}
               {showCompletionTooltip && (
                 <div className="absolute top-full left-1/2 -translate-x-1/2 mt-2 px-3 py-1.5 bg-slate-900 text-white text-xs rounded-lg shadow-lg whitespace-nowrap animate-[fade-in_150ms_ease-out] z-[200]">
-                  Tasks here are marked complete
+                  This column marks tasks as completed.
                   {/* Arrow pointer */}
                   <div className="absolute bottom-full left-1/2 -translate-x-1/2 -mb-px">
                     <div className="border-4 border-transparent border-b-slate-900" />
@@ -165,7 +165,7 @@ export default function KanbanColumn({
                       className="cursor-pointer"
                     >
                       <Flag className={`w-4 h-4 mr-2 ${isCompletionState ? "fill-current text-emerald-600" : ""}`} />
-                      {isCompletionState ? "Unmark as complete state" : "Mark as complete state"}
+                      {isCompletionState ? "Remove complete status" : "Set as complete column"}
                     </DropdownMenuItem>
                   )}
 
@@ -249,7 +249,7 @@ export default function KanbanColumn({
                       task={task}
                       onClick={() => onTaskClick(task)}
                       onDelete={onDeleteTask}
-                      onToggleComplete={onToggleComplete}
+                      onToggleComplete={completionStatusIds.length > 0 ? onToggleComplete : undefined}
                       onPointerDown={(e) => onStartDrag(e, task, status, idx)}
                       cardRef={(el) => setCardRef(status, task.id, el)}
                       isDragging={false}

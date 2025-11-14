@@ -4,6 +4,8 @@ import { useUser } from "~/hooks/useUser"
 import { useMyTasks } from "~/hooks/useMyTasks"
 import { useProjects } from "~/hooks/useProjects"
 import { useTasks } from "~/hooks/useTasks"
+import { useToast } from "~/hooks/useToast"
+import { useCurrentUserRole } from "~/hooks/useCurrentUserRole"
 import type { UseTaskFiltersReturn } from "~/hooks/useTaskFilters"
 import TaskCard from "./TaskCard"
 import CreateTaskDrawer from "./CreateTaskDrawer"
@@ -83,25 +85,28 @@ const sectionConfig: Record<SectionKey, { title: string; emptyMessage: string; c
 type MyTasksViewProps = {
   filterControls: UseTaskFiltersReturn
   onTaskCountsChange: (counts: { total: number; filtered: number }) => void
-  onAvailableTagsChange: (tags: string[]) => void
   projectModalState: { type: "create" | "edit" | "delete" | null; project?: { id: string; name: string } }
   onProjectModalStateChange: (state: { type: "create" | "edit" | "delete" | null; project?: { id: string; name: string } }) => void
   lastCreatedProjectId: string | null
   highlightedTaskId: string | null
   statuses: StatusDefinition[]
+  availableTags: string[]
 }
 
 export default function MyTasksView({
   filterControls,
   onTaskCountsChange,
-  onAvailableTagsChange,
   projectModalState,
   onProjectModalStateChange,
   lastCreatedProjectId,
   highlightedTaskId,
-  statuses
+  statuses,
+  availableTags
 }: MyTasksViewProps) {
   const { userDoc } = useUser()
+  const { showToast } = useToast()
+  const { role: currentUserRole } = useCurrentUserRole(userDoc?.activeWorkspaceId, userDoc?.uid)
+  const isAdmin = currentUserRole === "owner" || currentUserRole === "admin"
 
   const { tasksByDate, loading, error } = useMyTasks(
     userDoc?.activeWorkspaceId,
@@ -214,7 +219,7 @@ export default function MyTasksView({
       filteredTaskCount: filtered.length,
       sectionCounts
     }
-  }, [tasksByDate, filterControls, userDoc?.uid, showOnlyMine])
+  }, [tasksByDate, filterControls.filters, filterControls.applyFilters, userDoc?.uid, showOnlyMine])
 
   // Compute the effective selected section: user's manual selection OR intelligent default
   const effectiveSelectedSection = useMemo(() => {
@@ -227,16 +232,10 @@ export default function MyTasksView({
     return getIntelligentDefaultTab(sectionCounts)
   }, [userSelectedSection, sectionCounts])
 
-  // Update counts and tags
+  // Update task counts
   useEffect(() => {
     onTaskCountsChange({ total: allTasks.length, filtered: filteredTaskCount })
-
-    const tags = new Set<string>()
-    allTasks.forEach((task) => {
-      task.tags.forEach((tag) => tags.add(tag))
-    })
-    onAvailableTagsChange(Array.from(tags).sort())
-  }, [allTasks.length, filteredTaskCount, onTaskCountsChange, onAvailableTagsChange])
+  }, [allTasks.length, filteredTaskCount, onTaskCountsChange])
 
   // Task modal state
   const [taskModalOpen, setTaskModalOpen] = useState(false)
@@ -518,6 +517,20 @@ export default function MyTasksView({
   }
 
   const handleDeleteTaskClick = (task: TaskDoc) => {
+    // Check if user has permission to delete
+    const isCreator = task.createdBy === userDoc?.uid
+    const isAssignee = task.assignees.includes(userDoc?.uid || "")
+    const canDelete = isCreator || isAdmin || isAssignee
+
+    if (!canDelete) {
+      showToast({
+        type: "error",
+        message: "Permission denied. Only task creators, assignees, or admins can delete tasks.",
+        duration: 4000
+      })
+      return
+    }
+
     setTaskToDelete(task)
     setDeleteModalOpen(true)
   }
@@ -670,25 +683,27 @@ export default function MyTasksView({
 
   return (
     <main className="flex-1 overflow-hidden flex flex-col h-full bg-slate-50">
-      {/* Task Creation/Edit Drawer */}
-      <CreateTaskDrawer
-        open={taskModalOpen}
-        visible={drawerVisibility}
-        status={taskModalStatus}
-        task={selectedTask}
-        projects={projects}
-        defaultProjectId={filterControls.filters.projectFilter.length === 1 ? filterControls.filters.projectFilter[0] : null}
-        statuses={statuses}
-        onClose={() => {
-          setTaskModalOpen(false)
-          setSelectedTask(null)
-        }}
-        onCreate={handleCreateTask}
-        onUpdate={handleUpdateTask}
-        onCreateProject={() => {
-          onProjectModalStateChange({ type: "create" })
-        }}
-      />
+      {/* Task Creation/Edit Drawer - Only render when open for better performance */}
+      {taskModalOpen && (
+        <CreateTaskDrawer
+          open={taskModalOpen}
+          visible={drawerVisibility}
+          status={taskModalStatus}
+          task={selectedTask}
+          projects={projects}
+          defaultProjectId={filterControls.filters.projectFilter.length === 1 ? filterControls.filters.projectFilter[0] : null}
+          statuses={statuses}
+          onClose={() => {
+            setTaskModalOpen(false)
+            setSelectedTask(null)
+          }}
+          onCreate={handleCreateTask}
+          onUpdate={handleUpdateTask}
+          onCreateProject={() => {
+            onProjectModalStateChange({ type: "create" })
+          }}
+        />
+      )}
 
       {/* Delete Confirmation Dialog */}
       <ConfirmDialog

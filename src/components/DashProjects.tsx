@@ -74,25 +74,25 @@ type ModalType = "create" | "edit" | "delete" | null
 type DashProjectsProps = {
   filterControls: UseTaskFiltersReturn
   onTaskCountsChange: (counts: { total: number; filtered: number }) => void
-  onAvailableTagsChange: (tags: string[]) => void
   activeProjectId: string | null
   onActiveProjectIdChange: (id: string | null) => void
   projectModalState: { type: "create" | "edit" | "delete" | null; project?: { id: string; name: string } }
   onProjectModalStateChange: (state: { type: "create" | "edit" | "delete" | null; project?: { id: string; name: string } }) => void
   highlightedTaskId: string | null
   completionStatusIds: string[]
+  availableTags: string[]
 }
 
 export default function DashProjects({
   filterControls,
   onTaskCountsChange,
-  onAvailableTagsChange,
   activeProjectId,
   onActiveProjectIdChange,
   projectModalState,
   onProjectModalStateChange,
   highlightedTaskId,
-  completionStatusIds
+  completionStatusIds,
+  availableTags
 }: DashProjectsProps) {
   const { userDoc } = useUser()
   const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
@@ -192,19 +192,10 @@ export default function DashProjects({
     }
   }, [tasksByStatus, filterControls, userDoc?.uid, completionStatusIds, statuses])
 
-  // Update counts and tags in separate effect to avoid infinite loop
+  // Update task counts when they change
   useEffect(() => {
     onTaskCountsChange({ total: allTasks.length, filtered: filteredTasks.length })
-
-    // Collect all unique tags
-    const tags = new Set<string>()
-    allTasks.forEach((task) => {
-      task.tags.forEach((tag) => tags.add(tag))
-    })
-    onAvailableTagsChange(Array.from(tags).sort())
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [allTasks.length, filteredTasks.length])
-
+  }, [allTasks.length, filteredTasks.length, onTaskCountsChange])
   // Scroll to highlighted task when notification is clicked
   useEffect(() => {
     if (!highlightedTaskId) return
@@ -769,6 +760,20 @@ export default function DashProjects({
   }
 
   const handleDeleteTaskClick = (task: TaskDoc) => {
+    // Check if user has permission to delete
+    const isCreator = task.createdBy === userDoc?.uid
+    const isAssignee = task.assignees.includes(userDoc?.uid || "")
+    const canDelete = isCreator || isAdmin || isAssignee
+
+    if (!canDelete) {
+      showToast({
+        type: "error",
+        message: "Permission denied. Only task creators, assignees, or admins can delete tasks.",
+        duration: 4000
+      })
+      return
+    }
+
     setTaskToDelete(task)
     setDeleteModalOpen(true)
   }
@@ -861,7 +866,7 @@ export default function DashProjects({
     setDeleteColumnModalOpen(true)
   }
 
-  const handleDeleteColumn = async (migrateToStatusId: TaskStatus) => {
+  const handleDeleteColumn = async (migrateToStatusId: TaskStatus, deleteAllTasks: boolean) => {
     if (!userDoc?.uid || !activeProjectId || !userDoc?.activeWorkspaceId || !columnToDelete) {
       throw new Error("Required information missing")
     }
@@ -873,7 +878,8 @@ export default function DashProjects({
         activeProjectId,
         userDoc.uid,
         columnToDelete.id,
-        migrateToStatusId
+        migrateToStatusId,
+        deleteAllTasks
       )
       showToast({ type: "success", message: `Column "${columnToDelete.label}" deleted` })
       setDeleteColumnModalOpen(false)
@@ -1050,6 +1056,7 @@ export default function DashProjects({
         status={taskModalStatus}
         task={selectedTask}
         statuses={statuses}
+        availableTags={Array.from(new Set(allTasks.flatMap(t => t.tags))).sort()}
         onClose={() => {
           setTaskModalOpen(false)
           setSelectedTask(null)

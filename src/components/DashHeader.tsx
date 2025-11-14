@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { Info } from "lucide-react"
+import { Info, Settings } from "lucide-react"
 import SearchFilterBar from "./SearchFilterBar"
 import FeedbackDropdown from "./FeedbackDropdown"
 import UserProfileDropdown from "./UserProfileDropdown"
@@ -131,6 +131,15 @@ export default function DashHeader({
             onGiveFeedbackClick={onGiveFeedbackClick}
           />
 
+          {/* Settings Button */}
+          <button
+            onClick={onSettingsClick}
+            className="flex items-center justify-center w-9 h-9 rounded-xl text-slate-600 hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-400 active:scale-95 transition-all flex-shrink-0"
+            aria-label="Settings"
+          >
+            <Settings className="w-5 h-5" />
+          </button>
+
           {isAdmin && (
             <button
               onClick={onInviteMemberClick}
@@ -141,7 +150,6 @@ export default function DashHeader({
           )}
           <UserProfileDropdown
             userDoc={userDoc}
-            onSettingsClick={onSettingsClick}
             onLogOut={onLogOut}
           />
         </div>
@@ -159,7 +167,7 @@ export default function DashHeader({
                   Workspace
                 </label>
                 <TooltipProvider>
-                  <Tooltip>
+                  <Tooltip delayDuration={0}>
                     <TooltipTrigger asChild>
                       <button
                         type="button"
@@ -202,7 +210,7 @@ export default function DashHeader({
                   Project
                 </label>
                 <TooltipProvider>
-                  <Tooltip>
+                  <Tooltip delayDuration={0}>
                     <TooltipTrigger asChild>
                       <button
                         type="button"
@@ -230,6 +238,7 @@ export default function DashHeader({
                 onAddProject={onAddProject}
                 onEditProject={onEditProject}
                 onDeleteProject={onDeleteProject}
+                isAdmin={isAdmin}
               />
             </div>
           </>

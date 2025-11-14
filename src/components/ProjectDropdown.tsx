@@ -8,12 +8,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "~/components/ui/dropdown-menu"
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "~/components/ui/tooltip"
 import { cn } from "~/utils/cn"
 
 type ProjectDropdownProps = {
@@ -23,6 +17,7 @@ type ProjectDropdownProps = {
   onAddProject: () => void
   onEditProject: (project: { id: string; name: string }) => void
   onDeleteProject: (project: { id: string; name: string }) => void
+  isAdmin: boolean
 }
 
 export default function ProjectDropdown({
@@ -31,7 +26,8 @@ export default function ProjectDropdown({
   onProjectChange,
   onAddProject,
   onEditProject,
-  onDeleteProject
+  onDeleteProject,
+  isAdmin
 }: ProjectDropdownProps) {
   const shadowRoot = useShadowRoot()
 
@@ -40,37 +36,23 @@ export default function ProjectDropdown({
 
   return (
     <DropdownMenu>
-      <TooltipProvider>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <DropdownMenuTrigger asChild>
-              <button
-                className={cn(
-                  "inline-flex items-center gap-2 rounded-2xl border border-slate-200",
-                  "bg-white px-3 py-1.5 text-sm shadow-sm",
-                  "hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-400",
-                  "active:scale-[0.98] transition-[transform,background-color]",
-                  "duration-[var(--motion-d1)]",
-                  "data-[state=open]:bg-slate-50",
-                  activeProject ? "text-indigo-700 font-medium" : "text-slate-600"
-                )}
-              >
-                <Folder className="w-4 h-4 text-slate-400" />
-                {activeProject ? activeProject.name : "Select project"}
-                <ChevronDown className="w-4 h-4" />
-              </button>
-            </DropdownMenuTrigger>
-          </TooltipTrigger>
-          <TooltipContent
-            side="top"
-            sideOffset={8}
-            container={shadowRoot}
-            className="bg-slate-900 text-white text-xs rounded-lg shadow-lg border-0"
-          >
-            Select project
-          </TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
+      <DropdownMenuTrigger asChild>
+        <button
+          className={cn(
+            "inline-flex items-center gap-2 rounded-2xl border border-slate-200",
+            "bg-white px-3 py-1.5 text-sm shadow-sm",
+            "hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-400",
+            "active:scale-[0.98] transition-[transform,background-color]",
+            "duration-[var(--motion-d1)]",
+            "data-[state=open]:bg-slate-50",
+            activeProject ? "text-indigo-700 font-medium" : "text-slate-600"
+          )}
+        >
+          <Folder className="w-4 h-4 text-slate-400" />
+          {activeProject ? activeProject.name : "Select project"}
+          <ChevronDown className="w-4 h-4" />
+        </button>
+      </DropdownMenuTrigger>
 
       <DropdownMenuContent
         container={shadowRoot}
@@ -109,32 +91,34 @@ export default function ProjectDropdown({
                   {project.name}
                 </button>
 
-                {/* Edit & Delete icons - visible on hover */}
-                <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-[var(--motion-d1)]">
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      onEditProject(project)
-                    }}
-                    className="p-1 rounded-md text-slate-400 hover:text-slate-600 hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-400 active:scale-95 transition-all duration-[var(--motion-d1)]"
-                    aria-label={`Edit ${project.name}`}
-                    title="Edit project"
-                  >
-                    <Pencil className="w-4 h-4" />
-                  </button>
+                {/* Edit & Delete icons - visible on hover (admin only) */}
+                {isAdmin && (
+                  <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-[var(--motion-d1)]">
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onEditProject(project)
+                      }}
+                      className="p-1 rounded-md text-slate-400 hover:text-slate-600 hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-400 active:scale-95 transition-all duration-[var(--motion-d1)]"
+                      aria-label={`Edit ${project.name}`}
+                      title="Edit project"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
 
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      onDeleteProject(project)
-                    }}
-                    className="p-1 rounded-md text-rose-400 hover:text-rose-600 hover:bg-rose-50 focus:outline-none focus:ring-2 focus:ring-rose-400 active:scale-95 transition-all duration-[var(--motion-d1)]"
-                    aria-label={`Delete ${project.name}`}
-                    title="Delete project"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onDeleteProject(project)
+                      }}
+                      className="p-1 rounded-md text-rose-400 hover:text-rose-600 hover:bg-rose-50 focus:outline-none focus:ring-2 focus:ring-rose-400 active:scale-95 transition-all duration-[var(--motion-d1)]"
+                      aria-label={`Delete ${project.name}`}
+                      title="Delete project"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
               </div>
             </DropdownMenuItem>
           )

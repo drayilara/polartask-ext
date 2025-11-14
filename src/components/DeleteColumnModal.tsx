@@ -6,7 +6,7 @@ import type { StatusDefinition, TaskStatus } from "~/utils/db"
 type DeleteColumnModalProps = {
   isOpen: boolean
   onClose: () => void
-  onConfirm: (migrateToStatusId: TaskStatus) => Promise<void>
+  onConfirm: (migrateToStatusId: TaskStatus, deleteAllTasks: boolean) => Promise<void>
   columnToDelete: StatusDefinition | null
   availableColumns: StatusDefinition[]
   taskCount: number
@@ -22,6 +22,7 @@ export default function DeleteColumnModal({
 }: DeleteColumnModalProps) {
   const [step, setStep] = useState<1 | 2>(1) // Step 1: Select migration, Step 2: Confirm with typing
   const [migrateToStatusId, setMigrateToStatusId] = useState<TaskStatus>("")
+  const [deleteAllTasks, setDeleteAllTasks] = useState(false)
   const [typedName, setTypedName] = useState("")
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -41,6 +42,7 @@ export default function DeleteColumnModal({
         setStep(1)
       }
 
+      setDeleteAllTasks(false)
       setTypedName("")
       setError(null)
     }
@@ -77,8 +79,8 @@ export default function DeleteColumnModal({
   }
 
   const handleProceedToConfirmation = () => {
-    // Only validate migration selection if there are tasks
-    if (taskCount > 0 && !migrateToStatusId) {
+    // Only validate migration selection if there are tasks and user wants to migrate (not delete)
+    if (taskCount > 0 && !deleteAllTasks && !migrateToStatusId) {
       setError("Please select a column to move tasks to")
       return
     }
@@ -93,7 +95,7 @@ export default function DeleteColumnModal({
     setError(null)
 
     try {
-      await onConfirm(migrateToStatusId)
+      await onConfirm(migrateToStatusId, deleteAllTasks)
       onClose()
     } catch (err: any) {
       setError(err.message || "Failed to delete column")
@@ -160,38 +162,59 @@ export default function DeleteColumnModal({
               </p>
               {taskCount > 0 && (
                 <p className="text-xs text-slate-600 mt-1">
-                  {taskCount} {taskCount === 1 ? "task" : "tasks"} will be moved
+                  {taskCount} {taskCount === 1 ? "task" : "tasks"} will be {deleteAllTasks ? "deleted" : "moved"}
                 </p>
               )}
             </div>
 
             {step === 1 && (
               <>
-                {/* Migration Selection */}
-                <div>
-                  <label htmlFor="migrate-to" className="block text-sm font-medium text-slate-700 mb-2">
-                    Move tasks to
+                {/* Delete All Tasks Option */}
+                {taskCount > 0 && (
+                  <label className="flex items-start gap-3 p-3 rounded-xl border border-rose-200 bg-rose-50 cursor-pointer hover:bg-rose-100 transition-colors">
+                    <input
+                      type="checkbox"
+                      checked={deleteAllTasks}
+                      onChange={(e) => setDeleteAllTasks(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 rounded border-rose-300 text-rose-600 focus:ring-2 focus:ring-rose-400"
+                      disabled={loading}
+                    />
+                    <div className="flex-1">
+                      <span className="text-sm font-medium text-rose-900 block">Delete all tasks in this column</span>
+                      <p className="text-xs text-rose-700 mt-1">
+                        Warning: All {taskCount} {taskCount === 1 ? "task" : "tasks"} will be permanently deleted. This action cannot be undone.
+                      </p>
+                    </div>
                   </label>
-                  <select
-                    id="migrate-to"
-                    value={migrateToStatusId}
-                    onChange={(e) => {
-                      setMigrateToStatusId(e.target.value as TaskStatus)
-                      setError(null)
-                    }}
-                    className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-400 focus:border-transparent transition-shadow"
-                    disabled={loading}
-                  >
-                    {availableColumns.map((status) => (
-                      <option key={status.id} value={status.id}>
-                        {status.label}
-                      </option>
-                    ))}
-                  </select>
-                  <p className="text-xs text-slate-500 mt-1.5">
-                    All tasks from "{columnToDelete.label}" will be moved to this column
-                  </p>
-                </div>
+                )}
+
+                {/* Migration Selection - Only show if not deleting all tasks */}
+                {!deleteAllTasks && (
+                  <div>
+                    <label htmlFor="migrate-to" className="block text-sm font-medium text-slate-700 mb-2">
+                      Move tasks to
+                    </label>
+                    <select
+                      id="migrate-to"
+                      value={migrateToStatusId}
+                      onChange={(e) => {
+                        setMigrateToStatusId(e.target.value as TaskStatus)
+                        setError(null)
+                      }}
+                      className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-400 focus:border-transparent transition-shadow"
+                      disabled={loading}
+                    >
+                      {availableColumns.map((status) => (
+                        <option key={status.id} value={status.id}>
+                          {status.label}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-xs text-slate-500 mt-1.5">
+                      All tasks from "{columnToDelete.label}" will be moved to this column
+                    </p>
+                  </div>
+                )}
               </>
             )}
 
@@ -222,7 +245,9 @@ export default function DeleteColumnModal({
                   <p className="text-xs text-rose-700">
                     <strong>Warning:</strong> This action cannot be undone.{" "}
                     {taskCount > 0
-                      ? `All tasks will be moved to "${availableColumns.find(s => s.id === migrateToStatusId)?.label}".`
+                      ? deleteAllTasks
+                        ? `All ${taskCount} ${taskCount === 1 ? "task" : "tasks"} will be permanently deleted.`
+                        : `All tasks will be moved to "${availableColumns.find(s => s.id === migrateToStatusId)?.label}".`
                       : "The column will be permanently deleted."
                     }
                   </p>

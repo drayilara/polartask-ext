@@ -6,6 +6,8 @@ import { useUser } from "~/hooks/useUser"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
 import type { TaskStatus, TaskPriority, SubtaskDoc, LinkDoc, MailAttachmentDoc, TaskDoc, StatusDefinition } from "~/utils/db"
 import { DEFAULT_STATUSES } from "~/utils/db"
+import { getTagColor } from "~/utils/tagColors"
+// Tag registry sync now happens automatically in db.ts task CRUD operations
 
 /* ---------- Keyframe Animations ---------- */
 const styleSheet = document.createElement("style")
@@ -73,6 +75,7 @@ type CreateTaskModalProps = {
   projects?: Array<{ id: string; name: string }> // Optional projects list (for My Tasks view)
   defaultProjectId?: string | null // Pre-selected project
   statuses?: StatusDefinition[] // Optional status definitions (dynamic system)
+  availableTags?: string[] // Available tags for autocomplete
   onClose: () => void
   onCreate: (data: TaskFormData & { projectId?: string }) => Promise<void>
   onUpdate?: (taskId: string, data: Partial<TaskFormData>) => Promise<void>
@@ -85,6 +88,7 @@ export default function CreateTaskModal({
   projects,
   defaultProjectId,
   statuses = DEFAULT_STATUSES, // Default to standard 3 statuses
+  availableTags = [],
   onClose,
   onCreate,
   onUpdate
@@ -102,11 +106,8 @@ export default function CreateTaskModal({
     if (member.userId === userDoc?.uid) {
       return "Me"
     }
-    // Extract first name from displayName or use email
-    const fullName = member.displayName || member.email || member.userId
-    const firstName = fullName.split(/\s+/)[0] // Split by whitespace and take first part
-    // Capitalize first letter
-    return firstName.charAt(0).toUpperCase() + firstName.slice(1).toLowerCase()
+    // Return full display name or email
+    return member.displayName || member.email || "Unknown User"
   }
 
   const [title, setTitle] = useState("")
@@ -135,6 +136,8 @@ export default function CreateTaskModal({
   // Tags state
   const [tags, setTags] = useState<string[]>([])
   const [tagInput, setTagInput] = useState("")
+  const [showTagSuggestions, setShowTagSuggestions] = useState(false)
+  const [tagSuggestions, setTagSuggestions] = useState<string[]>([])
 
   // Date/Time state
   const [startDate, setStartDate] = useState<string>("")
@@ -240,18 +243,35 @@ export default function CreateTaskModal({
   }
 
   // Tag handlers
-  const addTag = () => {
-    if (!tagInput.trim()) return
-    const tag = tagInput.trim().toLowerCase()
+  const addTag = async (tagToAdd?: string) => {
+    const tag = (tagToAdd || tagInput).trim().toLowerCase()
+    if (!tag) return
     if (!tags.includes(tag)) {
       setTags([...tags, tag])
+      // Tag will be automatically registered in registry when task is created/updated
     }
     setTagInput("")
+    setShowTagSuggestions(false)
   }
 
   const removeTag = (tag: string) => {
     setTags(tags.filter((t) => t !== tag))
   }
+
+  // Filter tag suggestions based on input
+  useEffect(() => {
+    if (tagInput.trim()) {
+      const input = tagInput.trim().toLowerCase()
+      const filtered = availableTags.filter(
+        tag => tag.toLowerCase().includes(input) && !tags.includes(tag)
+      )
+      setTagSuggestions(filtered.slice(0, 5)) // Limit to 5 suggestions
+      setShowTagSuggestions(filtered.length > 0)
+    } else {
+      setShowTagSuggestions(false)
+      setTagSuggestions([])
+    }
+  }, [tagInput, availableTags, tags])
 
   // Assignee handlers
   const toggleAssignee = (userId: string) => {
@@ -567,10 +587,11 @@ export default function CreateTaskModal({
             <label className="grid gap-1">
               <span className="text-sm text-slate-700">Description</span>
               <textarea
+                name="description"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder="Add more context..."
-                className="min-h-[104px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400 resize-none"
+                className="min-h-[104px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400"
               />
             </label>
 
@@ -876,47 +897,91 @@ export default function CreateTaskModal({
             {/* Tags */}
             <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
               <h3 className="text-sm font-semibold text-slate-900">Tags</h3>
-              <div className="mt-2 flex items-center gap-2">
-                <input
-                  value={tagInput}
-                  onChange={(e) => setTagInput(e.target.value)}
-                  placeholder="Add a tag..."
-                  className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400"
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault()
-                      addTag()
-                    }
-                  }}
-                />
-                <button
-                  onClick={addTag}
-                  disabled={!tagInput.trim()}
-                  className="rounded-xl bg-slate-900 text-white text-sm px-3 py-2 hover:bg-slate-800 disabled:opacity-50"
-                  type="button"
-                >
-                  Add
-                </button>
+              <div className="mt-2 relative">
+                <div className="flex items-center gap-2">
+                  <input
+                    value={tagInput}
+                    onChange={(e) => setTagInput(e.target.value)}
+                    placeholder="Add a tag..."
+                    className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400"
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault()
+                        if (showTagSuggestions && tagSuggestions.length > 0) {
+                          addTag(tagSuggestions[0]) // Select first suggestion on Enter
+                        } else {
+                          addTag()
+                        }
+                      } else if (e.key === "Escape") {
+                        setShowTagSuggestions(false)
+                      }
+                    }}
+                    onFocus={() => {
+                      if (tagInput.trim() && tagSuggestions.length > 0) {
+                        setShowTagSuggestions(true)
+                      }
+                    }}
+                    onBlur={() => {
+                      // Delay to allow click on suggestions
+                      setTimeout(() => setShowTagSuggestions(false), 200)
+                    }}
+                  />
+                  <button
+                    onClick={() => addTag()}
+                    disabled={!tagInput.trim()}
+                    className="rounded-xl bg-slate-900 text-white text-sm px-3 py-2 hover:bg-slate-800 disabled:opacity-50"
+                    type="button"
+                  >
+                    Add
+                  </button>
+                </div>
+
+                {/* Tag suggestions dropdown */}
+                {showTagSuggestions && (
+                  <div className="absolute top-full mt-1 left-0 right-0 bg-white border border-slate-200 rounded-xl shadow-lg z-10 overflow-hidden">
+                    {tagSuggestions.map((suggestion, index) => {
+                      const tagColor = getTagColor(suggestion)
+                      return (
+                        <button
+                          key={suggestion}
+                          type="button"
+                          className={`w-full px-3 py-2 text-sm text-left hover:bg-slate-50 flex items-center gap-2 ${
+                            index === 0 ? 'bg-slate-50' : ''
+                          }`}
+                          onClick={() => addTag(suggestion)}
+                        >
+                          <span className={`inline-flex px-2 py-0.5 text-[11px] rounded-full ${tagColor.bg} ${tagColor.text} ring-1 ${tagColor.border}`}>
+                            {suggestion}
+                          </span>
+                          <span className="text-slate-400 text-xs">Click to add</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
               </div>
               <div className="mt-2 flex flex-wrap gap-1.5">
-                {tags.map((tag) => (
-                  <span
-                    key={tag}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] rounded-full bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200"
-                  >
-                    {tag}
-                    <button
-                      onClick={() => removeTag(tag)}
-                      className="hover:opacity-80 transition-opacity"
-                      type="button"
-                      aria-label="Remove tag"
+                {tags.map((tag) => {
+                  const tagColor = getTagColor(tag)
+                  return (
+                    <span
+                      key={tag}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] rounded-full ${tagColor.bg} ${tagColor.text} ring-1 ${tagColor.border}`}
                     >
-                      <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                      </svg>
-                    </button>
-                  </span>
-                ))}
+                      {tag}
+                      <button
+                        onClick={() => removeTag(tag)}
+                        className="hover:opacity-80 transition-opacity"
+                        type="button"
+                        aria-label="Remove tag"
+                      >
+                        <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                        </svg>
+                      </button>
+                    </span>
+                  )
+                })}
               </div>
             </section>
 
@@ -1112,12 +1177,21 @@ export default function CreateTaskModal({
                               <div className="text-sm font-medium text-slate-900 truncate">
                                 {getUserDisplayName(member)}
                               </div>
+                              {member.email && (
+                                <div className="text-xs text-slate-500 truncate">
+                                  {member.email}
+                                </div>
+                              )}
                             </div>
-                            {member.role === "owner" && (
-                              <span className="text-xs px-2 py-0.5 bg-indigo-50 text-indigo-700 rounded-full ring-1 ring-indigo-200">
-                                Owner
-                              </span>
-                            )}
+                            <span className={`text-xs px-2 py-0.5 rounded-full ring-1 whitespace-nowrap ${
+                              member.role === "owner"
+                                ? "bg-indigo-50 text-indigo-700 ring-indigo-200"
+                                : member.role === "admin"
+                                ? "bg-amber-50 text-amber-700 ring-amber-200"
+                                : "bg-slate-50 text-slate-600 ring-slate-200"
+                            }`}>
+                              {member.role === "owner" ? "Owner" : member.role === "admin" ? "Admin" : "Member"}
+                            </span>
                           </div>
                         </label>
                       ))}

@@ -16,6 +16,7 @@ import { useUser } from "~/hooks/useUser"
 import { useProjects } from "~/hooks/useProjects"
 import { useWorkspaces } from "~/hooks/useWorkspaces"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
+import { useWorkspaceTags } from "~/hooks/useWorkspaceTags"
 import { useAuth } from "~/hooks/useAuth"
 import { useToast } from "~/hooks/useToast"
 import { track } from "~/utils/analytics"
@@ -36,13 +37,17 @@ export default function DashboardWrapper() {
   const { workspaces, createWorkspace, updateWorkspace, deleteWorkspace, switchWorkspace } = useWorkspaces(userDoc?.uid)
   const { projects, createProject, updateProject, deleteProject, setActiveProject } = useProjects(userDoc?.activeWorkspaceId)
   const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
+  const workspaceTags = useWorkspaceTags(userDoc?.activeWorkspaceId)
 
   // Filter controls - separate for each view to prevent spillage
   const teamFilterControls = useTaskFilters()
   const myTasksFilterControls = useTaskFilters()
 
   // Use the appropriate filter controls based on current view
-  const filterControls = viewMode === "team" ? teamFilterControls : myTasksFilterControls
+  const filterControls = useMemo(
+    () => (viewMode === "team" ? teamFilterControls : myTasksFilterControls),
+    [viewMode, teamFilterControls, myTasksFilterControls]
+  )
 
   // Check if current user is admin/owner for invite permissions
   const currentUserMember = useMemo(
@@ -97,7 +102,7 @@ export default function DashboardWrapper() {
       })
       return Array.from(statusMap.values()).sort((a, b) => a.order - b.order)
     }
-  }, [viewMode, myTasksFilterControls.filters.projectFilter, projects])
+  }, [viewMode, myTasksFilterControls.filters.projectFilter.join(','), projects])
 
   // Determine which statuses to show in filters
   const statusesForFilters = viewMode === "my-tasks" ? myTasksStatuses : activeProjectStatuses
@@ -110,9 +115,8 @@ export default function DashboardWrapper() {
     return statuses.filter((s) => s.isCompletionState).map((s) => s.id)
   }, [viewMode, activeProjectId, projects])
 
-  // State for task counts and tags (passed up from child components)
+  // State for task counts (passed up from child components)
   const [taskCounts, setTaskCounts] = useState({ total: 0, filtered: 0 })
-  const [availableTags, setAvailableTags] = useState<string[]>([])
 
   // Workspace state
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null)
@@ -156,10 +160,6 @@ export default function DashboardWrapper() {
   // Memoize callbacks to prevent infinite loops
   const handleTaskCountsChange = useCallback((counts: { total: number; filtered: number }) => {
     setTaskCounts(counts)
-  }, [])
-
-  const handleAvailableTagsChange = useCallback((tags: string[]) => {
-    setAvailableTags(tags)
   }, [])
 
   const handleOpenInviteModal = () => {
@@ -563,6 +563,30 @@ export default function DashboardWrapper() {
                   </button>
                 </div>
 
+                {/* Informational Banner - only show for "create" mode */}
+                {workspaceModalState.type === "create" && (
+                  <div className="px-5 pt-4 pb-0">
+                    <div className="bg-amber-50 rounded-xl p-3 border border-amber-200">
+                      <div className="flex items-start gap-2">
+                        <div className="flex-shrink-0 mt-0.5">
+                          <svg className="w-4 h-4 text-amber-700" viewBox="0 0 24 24" fill="none">
+                            <path d="M12 8v4m0 4h.01M12 2a10 10 0 100 20 10 10 0 000-20z"
+                                  stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                          </svg>
+                        </div>
+                        <div>
+                          <p className="text-xs text-amber-900 font-medium">
+                            Most users only need one workspace
+                          </p>
+                          <p className="text-xs text-amber-800 mt-1">
+                            Workspaces are for separate organizations or teams. Use projects to organize work within your current workspace.
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* Body */}
                 <div className="px-5 py-4">
                   <label htmlFor="workspace-name" className="text-sm font-medium text-slate-900">
@@ -753,7 +777,7 @@ export default function DashboardWrapper() {
           filterControls={filterControls}
           totalTaskCount={taskCounts.total}
           filteredTaskCount={taskCounts.filtered}
-          availableTags={availableTags}
+          availableTags={workspaceTags}
           statuses={statusesForFilters}
           activeWorkspaceId={activeWorkspaceId}
           onWorkspaceChange={handleWorkspaceChange}
@@ -781,24 +805,24 @@ export default function DashboardWrapper() {
           <DashProjects
             filterControls={filterControls}
             onTaskCountsChange={handleTaskCountsChange}
-            onAvailableTagsChange={handleAvailableTagsChange}
             activeProjectId={activeProjectId}
             onActiveProjectIdChange={setActiveProjectId}
             projectModalState={projectModalState}
             onProjectModalStateChange={setProjectModalState}
             highlightedTaskId={highlightedTaskId}
             completionStatusIds={teamViewCompletionStatusIds}
+            availableTags={workspaceTags}
           />
         ) : (
           <MyTasksView
             filterControls={filterControls}
             onTaskCountsChange={handleTaskCountsChange}
-            onAvailableTagsChange={handleAvailableTagsChange}
             projectModalState={projectModalState}
             onProjectModalStateChange={setProjectModalState}
             lastCreatedProjectId={lastCreatedProjectId}
             highlightedTaskId={highlightedTaskId}
             statuses={myTasksStatuses}
+            availableTags={workspaceTags}
           />
         )}
 

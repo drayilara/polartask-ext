@@ -819,7 +819,8 @@ export async function deleteProjectStatus(
   projectId: string,
   requestingUserId: string,
   statusIdToDelete: string,
-  migrateToStatusId: string
+  migrateToStatusId: string,
+  deleteAllTasks: boolean = false
 ): Promise<void> {
   // PERMISSION CHECK: Verify user is owner or admin
   await verifyAdminPermission(db, workspaceId, requestingUserId)
@@ -839,18 +840,21 @@ export async function deleteProjectStatus(
     throw new Error('Cannot delete the last status')
   }
 
-  if (statusIdToDelete === migrateToStatusId) {
-    throw new Error('Cannot migrate to the same status being deleted')
-  }
-
   const statusToDelete = existingStatuses.find((s: StatusDefinition) => s.id === statusIdToDelete)
   if (!statusToDelete) {
     throw new Error('Status to delete not found')
   }
 
-  const migrateToStatus = existingStatuses.find((s: StatusDefinition) => s.id === migrateToStatusId)
-  if (!migrateToStatus) {
-    throw new Error('Migration target status not found')
+  // Only validate migration if not deleting all tasks
+  if (!deleteAllTasks) {
+    if (statusIdToDelete === migrateToStatusId) {
+      throw new Error('Cannot migrate to the same status being deleted')
+    }
+
+    const migrateToStatus = existingStatuses.find((s: StatusDefinition) => s.id === migrateToStatusId)
+    if (!migrateToStatus) {
+      throw new Error('Migration target status not found')
+    }
   }
 
   // Get all tasks with the status to delete
@@ -860,13 +864,20 @@ export async function deleteProjectStatus(
 
   // Execute in transaction
   await runTransaction(db, async (transaction) => {
-    // Migrate all tasks to new status
-    tasksSnapshot.forEach((taskDoc) => {
-      transaction.update(taskDoc.ref, {
-        status: migrateToStatusId,
-        updatedAt: serverTimestamp()
+    if (deleteAllTasks) {
+      // Delete all tasks in this status
+      tasksSnapshot.forEach((taskDoc) => {
+        transaction.delete(taskDoc.ref)
       })
-    })
+    } else {
+      // Migrate all tasks to new status
+      tasksSnapshot.forEach((taskDoc) => {
+        transaction.update(taskDoc.ref, {
+          status: migrateToStatusId,
+          updatedAt: serverTimestamp()
+        })
+      })
+    }
 
     // Remove status from project
     const updatedStatuses = existingStatuses

@@ -9,12 +9,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "~/components/ui/dropdown-menu"
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "~/components/ui/tooltip"
 import { cn } from "~/utils/cn"
 
 type WorkspaceDropdownProps = {
@@ -44,37 +38,23 @@ export default function WorkspaceDropdown({
 
   return (
     <DropdownMenu>
-      <TooltipProvider>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <DropdownMenuTrigger asChild>
-              <button
-                className={cn(
-                  "inline-flex items-center gap-2 rounded-2xl border border-slate-200",
-                  "bg-white px-3 py-1.5 text-sm shadow-sm",
-                  "hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-400",
-                  "active:scale-[0.98] transition-[transform,background-color]",
-                  "duration-[var(--motion-d1)]",
-                  "data-[state=open]:bg-slate-50",
-                  activeWorkspace ? "text-indigo-700 font-medium" : "text-slate-600"
-                )}
-              >
-                <Building2 className="w-4 h-4 text-slate-400" />
-                {activeWorkspace ? activeWorkspace.name : "Select workspace"}
-                <ChevronDown className="w-4 h-4" />
-              </button>
-            </DropdownMenuTrigger>
-          </TooltipTrigger>
-          <TooltipContent
-            side="top"
-            sideOffset={8}
-            container={shadowRoot}
-            className="bg-slate-900 text-white text-xs rounded-lg shadow-lg border-0"
-          >
-            Select workspace
-          </TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
+      <DropdownMenuTrigger asChild>
+        <button
+          className={cn(
+            "inline-flex items-center gap-2 rounded-2xl border border-slate-200",
+            "bg-white px-3 py-1.5 text-sm shadow-sm",
+            "hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-400",
+            "active:scale-[0.98] transition-[transform,background-color]",
+            "duration-[var(--motion-d1)]",
+            "data-[state=open]:bg-slate-50",
+            activeWorkspace ? "text-indigo-700 font-medium" : "text-slate-600"
+          )}
+        >
+          <Building2 className="w-4 h-4 text-slate-400" />
+          {activeWorkspace ? activeWorkspace.name : "Select workspace"}
+          <ChevronDown className="w-4 h-4" />
+        </button>
+      </DropdownMenuTrigger>
 
       <DropdownMenuContent
         container={shadowRoot}

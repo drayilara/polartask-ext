@@ -107,7 +107,7 @@ export default function KanbanColumnMenu({
             className="w-full px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-50 flex items-center gap-2 transition-colors"
           >
             <Star className={`w-4 h-4 ${isCompletionState ? "text-amber-500 fill-current" : "text-slate-500"}`} />
-            <span>{isCompletionState ? "Unmark completion state" : "Mark as completion state"}</span>
+            <span>{isCompletionState ? "Remove complete status" : "Set as complete column"}</span>
           </button>
 
           {/* Divider */}
