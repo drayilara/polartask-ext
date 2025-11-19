@@ -35,6 +35,7 @@ export type TaskFilterState = {
   assigneeFilter: string[] // user IDs
   projectFilter: string[] // project IDs (My Tasks view only) - LEGACY
   tagFilter: string[]
+  colorFilter: string[] // color IDs (rose, sky, emerald, amber, violet, orange)
   dateFilter: DateFilterPreset
   customDateRange?: { start: Date; end: Date }
 
@@ -56,6 +57,7 @@ export const defaultFilterState: TaskFilterState = {
   assigneeFilter: [],
   projectFilter: [],
   tagFilter: [],
+  colorFilter: [],
   dateFilter: "any",
   customDateRange: undefined,
   hierarchicalFilters: [],

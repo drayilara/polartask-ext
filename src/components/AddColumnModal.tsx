@@ -155,9 +155,9 @@ export default function AddColumnModal({
                     disabled={loading}
                   />
                   <div className="flex-1">
-                    <span className="text-sm font-medium text-slate-900 block">Set as complete column</span>
+                    <span className="text-sm font-medium text-slate-900 block">Mark this column as Done</span>
                     <p className="text-xs text-slate-600 mt-1">
-                      Tasks moved to this status will trigger completion notifications to assignees and task creators
+                      Tasks that enter this column are considered completed and will notify assignees and task creators.
                     </p>
                   </div>
                 </label>

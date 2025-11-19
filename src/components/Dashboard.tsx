@@ -576,7 +576,7 @@ export default function DashboardWrapper() {
                         </div>
                         <div>
                           <p className="text-xs text-amber-900 font-medium">
-                            Most users only need one workspace
+                            Most teams only need one workspace
                           </p>
                           <p className="text-xs text-amber-800 mt-1">
                             Workspaces are for separate organizations or teams. Use projects to organize work within your current workspace.
@@ -763,6 +763,7 @@ export default function DashboardWrapper() {
           entityName={projectModalState.project?.name}
           description="All tasks in this project will also be deleted. This action can't be undone."
           confirmText="Delete"
+          requireTyping={projectModalState.project?.name}
         />
 
         <div className="flex flex-col flex-1 min-w-[1200px] overflow-x-auto">

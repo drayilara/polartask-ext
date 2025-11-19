@@ -15,9 +15,15 @@ import {
   where,
   writeBatch,
   runTransaction,
+  orderBy,
+  startAfter,
+  limit as limitQuery,
+  updateDoc,
+  deleteDoc,
   type Firestore
 } from "firebase/firestore"
 import { db } from "./firebase"
+import { CommentDoc, MentionData } from "~/types/comments"
 
 // -----------------
 // Types
@@ -140,6 +146,7 @@ export type TaskDoc = {
   endDate: any
   endTime: string | null
   assignees: string[]
+  followers: string[]       // Users following this task for notifications
   tags: string[]
   subtasks: SubtaskDoc[]
   links: LinkDoc[]
@@ -1116,6 +1123,7 @@ export async function createTask(
     endDate,
     endTime,
     assignees: finalAssignees,
+    followers: [userId],  // Creator auto-follows the task
     tags,
     subtasks,
     links,
@@ -1146,6 +1154,43 @@ export async function updateTask(
     db,
     `workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}`
   )
+
+  // Handle auto-follow/unfollow for assignee changes
+  if (updates.assignees) {
+    try {
+      // Get current task to compare assignees
+      const taskSnap = await getDoc(taskRef)
+      if (taskSnap.exists()) {
+        const currentTask = taskSnap.data() as TaskDoc
+        const oldAssignees = currentTask.assignees || []
+        const newAssignees = updates.assignees || []
+
+        // Find added and removed assignees
+        const addedAssignees = newAssignees.filter(uid => !oldAssignees.includes(uid))
+        const removedAssignees = oldAssignees.filter(uid => !newAssignees.includes(uid))
+
+        // Import auto-follow functions dynamically to avoid circular dependency
+        const { autoFollowTask, autoUnfollowTask } = await import("./taskFollowers")
+
+        // Auto-follow newly assigned users (non-blocking)
+        addedAssignees.forEach(userId => {
+          autoFollowTask(taskId, projectId, workspaceId, userId).catch(err =>
+            console.error("[updateTask] Auto-follow failed:", err)
+          )
+        })
+
+        // Auto-unfollow removed users (non-blocking)
+        removedAssignees.forEach(userId => {
+          autoUnfollowTask(taskId, projectId, workspaceId, userId).catch(err =>
+            console.error("[updateTask] Auto-unfollow failed:", err)
+          )
+        })
+      }
+    } catch (error) {
+      console.error("[updateTask] Error handling assignee changes:", error)
+      // Continue with update even if auto-follow fails
+    }
+  }
 
   await setDoc(
     taskRef,
@@ -1218,19 +1263,41 @@ export async function moveTaskToProject(
 
     const sourceTaskData = sourceTaskSnap.data() as TaskDoc
 
-    // Get max order in target project for the same status
+    // Get target project to validate status exists
+    const targetProjectRef = doc(db, `workspaces/${workspaceId}/projects/${targetProjectId}`)
+    const targetProjectSnap = await transaction.get(targetProjectRef)
+
+    if (!targetProjectSnap.exists()) {
+      throw new Error("Target project not found")
+    }
+
+    const targetProjectData = targetProjectSnap.data() as ProjectDoc
+    const targetStatuses = targetProjectData.statuses || DEFAULT_STATUSES
+
+    // Check if source task's status exists in target project
+    const statusExists = targetStatuses.some(s => s.id === sourceTaskData.status)
+
+    // Determine the final status to use
+    let finalStatus = sourceTaskData.status
+    if (!statusExists) {
+      // Find first non-completion status, or fallback to first status
+      const defaultStatus = targetStatuses.find(s => !s.isCompletionState) || targetStatuses[0]
+      finalStatus = defaultStatus.id
+    }
+
+    // Get max order in target project for the validated status
     const targetTasksRef = collection(
       db,
       `workspaces/${workspaceId}/projects/${targetProjectId}/tasks`
     )
-    const targetTasksQuery = query(targetTasksRef, where("status", "==", sourceTaskData.status))
+    const targetTasksQuery = query(targetTasksRef, where("status", "==", finalStatus))
     const targetTasksSnap = await getDocs(targetTasksQuery)
     const maxOrder = targetTasksSnap.docs.reduce((max, doc) => {
       const order = (doc.data() as any).order ?? 0
       return order > max ? order : max
     }, -1)
 
-    // Create new task in target project
+    // Create new task in target project with validated status
     const newTaskRef = doc(targetTasksRef)
     const newTaskId = newTaskRef.id
 
@@ -1238,6 +1305,7 @@ export async function moveTaskToProject(
       ...sourceTaskData,
       id: newTaskId,
       projectId: targetProjectId,
+      status: finalStatus,  // Use validated status
       order: maxOrder + 1,
       updatedAt: serverTimestamp()
     })
@@ -1806,4 +1874,103 @@ export async function updateMemberRole(
   })
 
   await batch.commit()
+}
+
+// -----------------
+// Comments
+// -----------------
+
+export async function createComment(
+  db: Firestore,
+  workspaceId: string,
+  projectId: string,
+  taskId: string,
+  comment: {
+    content: string
+    mentions: MentionData[]
+    createdBy: string
+    createdByName?: string
+    createdByPhoto?: string
+  }
+): Promise<string> {
+  const commentRef = doc(collection(db, `workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}/comments`))
+
+  const commentData: Omit<CommentDoc, "id"> = {
+    taskId,
+    projectId,
+    workspaceId,
+    content: comment.content,
+    mentions: comment.mentions,
+    createdBy: comment.createdBy,
+    createdByName: comment.createdByName || "",
+    createdByPhoto: comment.createdByPhoto || "",
+    createdAt: serverTimestamp() as any,
+    updatedAt: null,
+    isEdited: false
+  }
+
+  await setDoc(commentRef, commentData)
+  return commentRef.id
+}
+
+export async function updateComment(
+  db: Firestore,
+  workspaceId: string,
+  projectId: string,
+  taskId: string,
+  commentId: string,
+  updates: {
+    content: string
+    mentions: MentionData[]
+  }
+): Promise<void> {
+  await updateDoc(
+    doc(db, `workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}/comments/${commentId}`),
+    {
+      content: updates.content,
+      mentions: updates.mentions,
+      updatedAt: serverTimestamp(),
+      isEdited: true
+    }
+  )
+}
+
+export async function deleteComment(
+  db: Firestore,
+  workspaceId: string,
+  projectId: string,
+  taskId: string,
+  commentId: string
+): Promise<void> {
+  // Hard delete - permanently remove from Firestore
+  await deleteDoc(
+    doc(db, `workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}/comments/${commentId}`)
+  )
+}
+
+export async function getComments(
+  db: Firestore,
+  workspaceId: string,
+  projectId: string,
+  taskId: string,
+  limit: number = 5,
+  startAfterDoc?: any
+): Promise<{ comments: CommentDoc[], lastDoc: any, hasMore: boolean }> {
+  let q = query(
+    collection(db, `workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}/comments`),
+    orderBy("createdAt", "desc"),
+    ...(startAfterDoc ? [startAfter(startAfterDoc)] : []),
+    ...(limit ? [limitQuery(limit + 1)] : [])
+  )
+
+  const snapshot = await getDocs(q)
+  const comments = snapshot.docs.slice(0, limit).map(doc => ({
+    id: doc.id,
+    ...doc.data()
+  } as CommentDoc))
+
+  const hasMore = snapshot.docs.length > limit
+  const lastDoc = snapshot.docs[limit - 1]
+
+  return { comments, lastDoc, hasMore }
 }

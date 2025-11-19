@@ -14,7 +14,7 @@ import {
 } from "~/utils/taskNotifications"
 import { track } from "~/utils/analytics"
 import { db } from "~/utils/firebase"
-import { updateProjectColumnNames, updateProjectStatus, toggleStatusCompletion, addProjectStatus, deleteProjectStatus, type ColumnConfig, type StatusDefinition, DEFAULT_STATUSES } from "~/utils/db"
+import { updateProjectColumnNames, updateProjectStatus, toggleStatusCompletion, addProjectStatus, deleteProjectStatus, reorderProjectStatuses, type ColumnConfig, type StatusDefinition, DEFAULT_STATUSES } from "~/utils/db"
 import { useCurrentUserRole } from "~/hooks/useCurrentUserRole"
 import Modal from "./Modal"
 import KanbanColumn from "./KanbanColumn"
@@ -244,6 +244,10 @@ export default function DashProjects({
   const [drag, setDrag] = useState<DragState | null>(null)
   const [toast, setToast] = useState<ToastState | null>(null)
   const [bursts, setBursts] = useState<BurstState[]>([])
+
+  // Column reordering state (native HTML5 drag & drop)
+  const [draggedStatusId, setDraggedStatusId] = useState<string | null>(null)
+  const [dragOverStatusId, setDragOverStatusId] = useState<string | null>(null)
 
   // Refs for drag and drop
   const colRefs = useRef<Record<string, HTMLDivElement | null>>({})
@@ -1048,6 +1052,91 @@ export default function DashProjects({
     setToast(null)
   }
 
+  // Column reordering helpers
+  const calculateNewStatusOrder = (
+    statuses: StatusDefinition[],
+    fromId: string,
+    toId: string
+  ): string[] => {
+    if (fromId === toId) return statuses.map(s => s.id)
+
+    const sorted = [...statuses].sort((a, b) => a.order - b.order)
+    const fromIndex = sorted.findIndex(s => s.id === fromId)
+    const toIndex = sorted.findIndex(s => s.id === toId)
+
+    if (fromIndex === -1 || toIndex === -1) return sorted.map(s => s.id)
+
+    const [moved] = sorted.splice(fromIndex, 1)
+    sorted.splice(toIndex, 0, moved)
+
+    return sorted.map(s => s.id)
+  }
+
+  // Column drag event handlers
+  const handleColumnDragStart = (event: React.DragEvent, statusId: string) => {
+    event.dataTransfer.effectAllowed = "move"
+    event.dataTransfer.setData("text/plain", statusId)
+    setDraggedStatusId(statusId)
+  }
+
+  const handleColumnDragOver = (event: React.DragEvent, statusId: string) => {
+    event.preventDefault()
+    if (!draggedStatusId || draggedStatusId === statusId) return
+    setDragOverStatusId(statusId)
+  }
+
+  const handleColumnDrop = async (event: React.DragEvent, statusId: string) => {
+    event.preventDefault()
+    const fromId = draggedStatusId || event.dataTransfer.getData("text/plain")
+
+    if (!fromId || fromId === statusId) {
+      resetColumnDrag()
+      return
+    }
+
+    // Calculate new order and call existing reorderProjectStatuses
+    const newOrder = calculateNewStatusOrder(statuses, fromId, statusId)
+
+    try {
+      if (!userDoc?.activeWorkspaceId || !activeProject) {
+        throw new Error("Missing workspace or project")
+      }
+
+      await reorderProjectStatuses(
+        db,
+        userDoc.activeWorkspaceId,
+        activeProject.id,
+        userDoc.uid,
+        newOrder
+      )
+
+      showToast({
+        type: "success",
+        message: "Columns reordered successfully"
+      })
+    } catch (error) {
+      console.error("Failed to reorder columns:", error)
+      showToast({
+        type: "error",
+        message: "Failed to reorder columns"
+      })
+    }
+
+    resetColumnDrag()
+  }
+
+  const handleColumnDragLeave = (event: React.DragEvent, statusId: string) => {
+    event.preventDefault()
+    if (dragOverStatusId === statusId) {
+      setDragOverStatusId(null)
+    }
+  }
+
+  const resetColumnDrag = () => {
+    setDraggedStatusId(null)
+    setDragOverStatusId(null)
+  }
+
   return (
     <>
       {/* Task Creation/Edit Drawer - Always rendered */}
@@ -1146,31 +1235,50 @@ export default function DashProjects({
           <div className="relative mb-[50px]">
             {/* Horizontal scrollable container for columns */}
             <div className="flex gap-6 select-none overflow-x-auto pb-2">
-              {statuses.sort((a, b) => a.order - b.order).map((status) => (
-                <KanbanColumn
-                  key={status.id}
-                  title={status.label}
-                  status={status.id}
-                  tasks={filteredTasksByStatus[status.id] || []}
-                  projectId={activeProjectId || ""}
-                  workspaceId={userDoc?.activeWorkspaceId || ""}
-                  isCompletionState={status.isCompletionState}
-                  isAdmin={isAdmin}
-                  onAddTask={handleAddTask}
-                  onTaskClick={handleTaskClick}
-                  onDeleteTask={handleDeleteTaskClick}
-                  onToggleComplete={handleToggleComplete}
-                  onUpdateColumnName={handleUpdateColumnName}
-                  onToggleCompletion={handleToggleCompletionState}
-                  onDeleteColumn={handleDeleteColumnClick}
-                  colRef={(el) => (colRefs.current[status.id] = el)}
-                  setCardRef={setCardRef}
-                  drag={drag}
-                  onStartDrag={startDrag}
-                  highlightedTaskId={highlightedTaskId}
-                  completionStatusIds={completionStatusIds}
-                />
-              ))}
+              {statuses.sort((a, b) => a.order - b.order).map((status) => {
+                const isDragging = draggedStatusId === status.id
+                const isDragOver = dragOverStatusId === status.id && !isDragging
+                const canReorder = isAdmin
+
+                return (
+                  <div
+                    key={status.id}
+                    className="relative flex-shrink-0"
+                    draggable={canReorder}
+                    onDragStart={(e) => canReorder && handleColumnDragStart(e, status.id)}
+                    onDragOver={(e) => handleColumnDragOver(e, status.id)}
+                    onDrop={(e) => handleColumnDrop(e, status.id)}
+                    onDragLeave={(e) => handleColumnDragLeave(e, status.id)}
+                    onDragEnd={resetColumnDrag}
+                  >
+
+                    <KanbanColumn
+                      title={status.label}
+                      status={status.id}
+                      tasks={filteredTasksByStatus[status.id] || []}
+                      projectId={activeProjectId || ""}
+                      workspaceId={userDoc?.activeWorkspaceId || ""}
+                      isCompletionState={status.isCompletionState}
+                      isAdmin={isAdmin}
+                      canReorder={canReorder}
+                      isDragging={isDragging}
+                      onAddTask={handleAddTask}
+                      onTaskClick={handleTaskClick}
+                      onDeleteTask={handleDeleteTaskClick}
+                      onToggleComplete={handleToggleComplete}
+                      onUpdateColumnName={handleUpdateColumnName}
+                      onToggleCompletion={handleToggleCompletionState}
+                      onDeleteColumn={handleDeleteColumnClick}
+                      colRef={(el) => (colRefs.current[status.id] = el)}
+                      setCardRef={setCardRef}
+                      drag={drag}
+                      onStartDrag={startDrag}
+                      highlightedTaskId={highlightedTaskId}
+                      completionStatusIds={completionStatusIds}
+                    />
+                  </div>
+                )
+              })}
 
               {/* Add Column Button (Admin Only) */}
               {isAdmin && (

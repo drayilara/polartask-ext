@@ -71,7 +71,7 @@ export function applyQuickFilter(
     }
 
     case "high_priority":
-      return tasks.filter((task) => task.priority === "priority" || task.priority === "urgent")
+      return tasks.filter((task) => task.priority === "urgent")
 
     default:
       return tasks
@@ -143,6 +143,14 @@ export function filterByHierarchicalProjectStatus(
 export function filterByTags(tasks: TaskDoc[], tags: string[]): TaskDoc[] {
   if (tags.length === 0) return tasks
   return tasks.filter((task) => task.tags.some((tag) => tags.includes(tag)))
+}
+
+/**
+ * Filter by card colors
+ */
+export function filterByColors(tasks: TaskDoc[], colors: string[]): TaskDoc[] {
+  if (colors.length === 0) return tasks
+  return tasks.filter((task) => task.color && colors.includes(task.color))
 }
 
 /**
@@ -281,6 +289,11 @@ export function applyAllFilters(
     filtered = filterByTags(filtered, filters.tagFilter)
   }
 
+  // Apply color filter
+  if (filters.colorFilter.length > 0) {
+    filtered = filterByColors(filtered, filters.colorFilter)
+  }
+
   // Apply date filter
   if (filters.dateFilter !== "any") {
     filtered = filterByDueDate(filtered, filters.dateFilter, filters.customDateRange)
@@ -314,6 +327,7 @@ export function countActiveFilters(filters: TaskFilterState): number {
   if (filters.priorityFilter.length > 0) count++
   if (filters.assigneeFilter.length > 0) count++
   if (filters.tagFilter.length > 0) count++
+  if (filters.colorFilter.length > 0) count++
   if (filters.dateFilter !== "any") count++
   if (filters.hasSubtasks !== null) count++
   if (filters.hasLinks !== null) count++

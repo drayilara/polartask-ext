@@ -11,6 +11,16 @@ import { track } from "~/utils/analytics"
 import Portal from "./Portal"
 import HierarchicalProjectStatusFilter from "./HierarchicalProjectStatusFilter"
 
+// Card color options for filtering
+const CARD_COLORS = [
+  { id: "rose", label: "Rose", bgClass: "bg-rose-50", borderClass: "border-rose-200" },
+  { id: "sky", label: "Sky", bgClass: "bg-sky-50", borderClass: "border-sky-200" },
+  { id: "emerald", label: "Emerald", bgClass: "bg-emerald-50", borderClass: "border-emerald-200" },
+  { id: "amber", label: "Amber", bgClass: "bg-amber-50", borderClass: "border-amber-200" },
+  { id: "violet", label: "Violet", bgClass: "bg-violet-50", borderClass: "border-violet-200" },
+  { id: "orange", label: "Orange", bgClass: "bg-orange-50", borderClass: "border-orange-200" },
+]
+
 type SearchFilterBarProps = {
   filterControls: UseTaskFiltersReturn
   viewMode: "team" | "my-tasks"
@@ -181,7 +191,7 @@ export default function SearchFilterBar({
               Quick Filters
             </div>
             <div className="space-y-1.5">
-              {/* Hide "My Tasks Only" and "Unassigned" in My Tasks view */}
+              {/* Hide "My Tasks Only", "Unassigned", "Due This Week", and "Past Due" in My Tasks view (sidebar handles date filtering) */}
               {viewMode === "team" && (
                 <>
                   <label className="flex items-center gap-2.5 cursor-pointer hover:bg-indigo-50 px-2 py-1.5 rounded-lg transition-colors duration-[var(--motion-d1)]">
@@ -198,28 +208,28 @@ export default function SearchFilterBar({
                     />
                     <span className="text-sm text-slate-600">Unassigned</span>
                   </label>
+                  <label className="flex items-center gap-2.5 cursor-pointer hover:bg-indigo-50 px-2 py-1.5 rounded-lg transition-colors duration-[var(--motion-d1)]">
+                    <AnimatedCheckbox
+                      checked={filterControls.isQuickFilterActive("due_this_week")}
+                      onChange={() => handleToggleQuickFilter("due_this_week")}
+                    />
+                    <span className="text-sm text-slate-600">Due This Week</span>
+                  </label>
+                  <label className="flex items-center gap-2.5 cursor-pointer hover:bg-indigo-50 px-2 py-1.5 rounded-lg transition-colors duration-[var(--motion-d1)]">
+                    <AnimatedCheckbox
+                      checked={filterControls.isQuickFilterActive("overdue")}
+                      onChange={() => handleToggleQuickFilter("overdue")}
+                    />
+                    <span className="text-sm text-slate-600">Past Due</span>
+                  </label>
                 </>
               )}
-              <label className="flex items-center gap-2.5 cursor-pointer hover:bg-indigo-50 px-2 py-1.5 rounded-lg transition-colors duration-[var(--motion-d1)]">
-                <AnimatedCheckbox
-                  checked={filterControls.isQuickFilterActive("due_this_week")}
-                  onChange={() => handleToggleQuickFilter("due_this_week")}
-                />
-                <span className="text-sm text-slate-600">Due This Week</span>
-              </label>
-              <label className="flex items-center gap-2.5 cursor-pointer hover:bg-indigo-50 px-2 py-1.5 rounded-lg transition-colors duration-[var(--motion-d1)]">
-                <AnimatedCheckbox
-                  checked={filterControls.isQuickFilterActive("overdue")}
-                  onChange={() => handleToggleQuickFilter("overdue")}
-                />
-                <span className="text-sm text-slate-600">Overdue</span>
-              </label>
               <label className="flex items-center gap-2.5 cursor-pointer hover:bg-indigo-50 px-2 py-1.5 rounded-lg transition-colors duration-[var(--motion-d1)]">
                 <AnimatedCheckbox
                   checked={filterControls.isQuickFilterActive("high_priority")}
                   onChange={() => handleToggleQuickFilter("high_priority")}
                 />
-                <span className="text-sm text-slate-600">High Priority</span>
+                <span className="text-sm text-slate-600">Urgent</span>
               </label>
             </div>
           </div>
@@ -268,7 +278,7 @@ export default function SearchFilterBar({
               <div>
                 <div className="text-xs font-medium text-slate-500 mb-1.5">Priority</div>
                 <div className="space-y-1">
-                  {(["low", "normal", "high", "urgent"] as TaskPriority[]).map((priority) => (
+                  {(["standard", "priority", "urgent"] as TaskPriority[]).map((priority) => (
                     <label key={priority} className="flex items-center gap-2.5 cursor-pointer hover:bg-indigo-50 px-2 py-1.5 rounded-lg transition-colors duration-[var(--motion-d1)]">
                       <AnimatedCheckbox
                         checked={filterControls.filters.priorityFilter.includes(priority)}
@@ -291,6 +301,18 @@ export default function SearchFilterBar({
                           checked={filterControls.filters.assigneeFilter.includes(member.userId)}
                           onChange={() => filterControls.toggleAssignee(member.userId)}
                         />
+                        {/* Avatar */}
+                        {member.photoURL ? (
+                          <img
+                            src={member.photoURL}
+                            alt={member.displayName || member.email || "User"}
+                            className="w-5 h-5 rounded-full object-cover ring-1 ring-slate-200"
+                          />
+                        ) : (
+                          <div className="w-5 h-5 rounded-full bg-slate-100 text-slate-700 flex items-center justify-center text-[10px] font-medium ring-1 ring-slate-200">
+                            {(member.displayName || member.email || "U").charAt(0).toUpperCase()}
+                          </div>
+                        )}
                         <span className="text-sm text-slate-600 truncate">
                           {member.userId === userDoc?.uid
                             ? "Me"
@@ -331,6 +353,25 @@ export default function SearchFilterBar({
                   </div>
                 </div>
               )}
+
+              {/* Color Filter */}
+              <div>
+                <div className="text-xs font-medium text-slate-500 mb-1.5">Card Color</div>
+                <div className="space-y-1">
+                  {CARD_COLORS.map((color) => (
+                    <label key={color.id} className="flex items-center gap-2.5 cursor-pointer hover:bg-indigo-50 px-2 py-1.5 rounded-lg transition-colors duration-[var(--motion-d1)]">
+                      <AnimatedCheckbox
+                        checked={filterControls.filters.colorFilter.includes(color.id)}
+                        onChange={() => filterControls.toggleColor(color.id)}
+                      />
+                      <div className="flex items-center gap-2 flex-1">
+                        <div className={`w-4 h-4 rounded border-2 ${color.bgClass} ${color.borderClass}`} />
+                        <span className="text-sm text-slate-600">{color.label}</span>
+                      </div>
+                    </label>
+                  ))}
+                </div>
+              </div>
             </div>
           )}
 

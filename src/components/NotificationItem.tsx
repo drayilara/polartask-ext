@@ -1,4 +1,4 @@
-import { Trash2, CheckCircle2, Circle } from "lucide-react"
+import { Trash2, CheckCircle2, Circle, MessageSquare, AtSign, Edit3 } from "lucide-react"
 import { formatDistanceToNow } from "date-fns"
 import type { NotificationDoc } from "~/types/notifications"
 import { motion } from "~/utils/designTokens"
@@ -128,6 +128,46 @@ export function NotificationItem({
             {" is overdue"}
           </>
         )
+      case "task_comment_added":
+        const commentCount = notification.metadata?.commentCount || 1
+        const commentText = commentCount > 1
+          ? `left ${commentCount} comments on`
+          : "commented on"
+        return (
+          <>
+            <MessageSquare className="inline w-3.5 h-3.5 text-slate-600 mr-1 -mt-0.5" />
+            <span className="font-medium text-slate-900">{actor}</span>
+            {` ${commentText} `}
+            <span className="font-medium text-slate-900">{notification.taskTitle}</span>
+          </>
+        )
+      case "task_comment_mentioned":
+        return (
+          <>
+            <AtSign className="inline w-3.5 h-3.5 text-indigo-600 mr-1 -mt-0.5" />
+            <span className="font-medium text-slate-900">{actor}</span>
+            {" mentioned you in "}
+            <span className="font-medium text-slate-900">{notification.taskTitle}</span>
+          </>
+        )
+      case "task_comment_edited":
+        return (
+          <>
+            <Edit3 className="inline w-3.5 h-3.5 text-slate-500 mr-1 -mt-0.5" />
+            <span className="font-medium text-slate-900">{actor}</span>
+            {" edited a comment on "}
+            <span className="font-medium text-slate-900">{notification.taskTitle}</span>
+          </>
+        )
+      case "task_comment_deleted":
+        return (
+          <>
+            <Trash2 className="inline w-3.5 h-3.5 text-slate-500 mr-1 -mt-0.5" />
+            <span className="font-medium text-slate-900">{actor}</span>
+            {" deleted a comment on "}
+            <span className="font-medium text-slate-900">{notification.taskTitle}</span>
+          </>
+        )
       default:
         return notification.taskTitle || "New notification"
     }
@@ -205,6 +245,21 @@ export function NotificationItem({
                 )
               })}
               {notification.changes.length > 3 && ` +${notification.changes.length - 3} more`}
+            </div>
+          )}
+
+          {/* Comment preview for comment notifications */}
+          {(notification.type === "task_comment_added" ||
+            notification.type === "task_comment_mentioned" ||
+            notification.type === "task_comment_edited" ||
+            notification.type === "task_comment_deleted") &&
+           notification.metadata?.commentPreview && (
+            <div className={`mt-1.5 px-2 py-1 rounded text-xs italic border-l-2 ${
+              notification.type === "task_comment_mentioned"
+                ? "bg-indigo-50/50 border-indigo-400 text-indigo-700"
+                : "bg-slate-50 border-slate-300 text-slate-600"
+            }`}>
+              "{notification.metadata.commentPreview}"
             </div>
           )}
 

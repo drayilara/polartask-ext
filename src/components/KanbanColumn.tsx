@@ -34,6 +34,8 @@ type KanbanColumnProps = {
   workspaceId: string
   isCompletionState?: boolean
   isAdmin?: boolean
+  canReorder?: boolean
+  isDragging?: boolean
   onAddTask: (status: TaskStatus) => void
   onTaskClick: (task: TaskDoc) => void
   onDeleteTask: (task: TaskDoc) => void
@@ -57,6 +59,8 @@ export default function KanbanColumn({
   workspaceId,
   isCompletionState = false,
   isAdmin = false,
+  canReorder = false,
+  isDragging = false,
   onAddTask,
   onTaskClick,
   onDeleteTask,
@@ -80,13 +84,22 @@ export default function KanbanColumn({
   return (
     <div
       ref={colRef}
-      className={`w-[380px] flex-shrink-0 rounded-2xl border border-slate-200 bg-white p-3 shadow-elev-1 flex flex-col min-h-[400px] transition-all duration-d2 ease-standard ${
-        isOver ? "bg-indigo-50 ring-2 ring-indigo-300/60 shadow-elev-2" : ""
-      }`}
+      className="w-[380px] flex-shrink-0 rounded-2xl border border-slate-200 bg-white p-3 shadow-elev-1 flex flex-col min-h-[400px]"
     >
       {/* Column Header */}
       <div className="flex items-center justify-between mb-3">
         <div className="group flex items-center gap-2">
+          {/* Drag Handle Icon - Only shown for admins */}
+          {canReorder && (
+            <svg
+              className="h-4 w-4 text-slate-400 cursor-grab active:cursor-grabbing flex-shrink-0"
+              viewBox="0 0 20 20"
+              fill="currentColor"
+              aria-label="Drag handle"
+            >
+              <path d="M7 4.75A1.75 1.75 0 1 1 3.5 4.75 1.75 1.75 0 0 1 7 4.75Zm9.25 0A1.75 1.75 0 1 1 14.5 3 1.75 1.75 0 0 1 16.25 4.75ZM7 10a1.75 1.75 0 1 1-3.5 0A1.75 1.75 0 0 1 7 10Zm9.25 0A1.75 1.75 0 1 1 14.5 8.25 1.75 1.75 0 0 1 16.25 10ZM7 15.25A1.75 1.75 0 1 1 3.5 15.25 1.75 1.75 0 0 1 7 15.25Zm9.25 0A1.75 1.75 0 1 1 14.5 13.5a1.75 1.75 0 0 1 1.75 1.75Z" />
+            </svg>
+          )}
           <EditableColumnTitle
             ref={editTitleRef}
             projectId={projectId}

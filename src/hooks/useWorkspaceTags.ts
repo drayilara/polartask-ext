@@ -48,5 +48,5 @@ export function useWorkspaceTags(workspaceId: string | null | undefined): string
   }, [workspaceId])
 
   // Memoize the returned array to ensure stable reference
-  return useMemo(() => tags, [JSON.stringify(tags)])
+  return useMemo(() => tags, [tags])
 }

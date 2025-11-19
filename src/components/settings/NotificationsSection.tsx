@@ -11,6 +11,8 @@ type EmailNotificationPreferences = {
   onCreatedTaskCompleted: boolean
   onAssignedTaskCompleted: boolean
   onAssignedTaskUpdated: boolean
+  onCommentAdded: boolean
+  onMentionInComment: boolean
 }
 
 export default function NotificationsSection() {
@@ -23,7 +25,9 @@ export default function NotificationsSection() {
     onRemovedFromTask: true,
     onCreatedTaskCompleted: true,
     onAssignedTaskCompleted: false,
-    onAssignedTaskUpdated: false
+    onAssignedTaskUpdated: false,
+    onCommentAdded: true,
+    onMentionInComment: true
   })
 
   const [saving, setSaving] = useState<string | null>(null)
@@ -31,7 +35,18 @@ export default function NotificationsSection() {
   // Load preferences from user doc
   useEffect(() => {
     if (userDoc?.notifications?.email) {
-      setEmailPreferences(userDoc.notifications.email)
+      // Merge with defaults to handle backwards compatibility
+      setEmailPreferences({
+        enabled: true,
+        onAssignedToTask: true,
+        onRemovedFromTask: true,
+        onCreatedTaskCompleted: true,
+        onAssignedTaskCompleted: false,
+        onAssignedTaskUpdated: false,
+        onCommentAdded: true,
+        onMentionInComment: true,
+        ...userDoc.notifications.email  // Override with saved preferences
+      })
     }
   }, [userDoc])
 
@@ -118,6 +133,26 @@ export default function NotificationsSection() {
           key: "onAssignedTaskUpdated" as const,
           label: "Assigned task is updated",
           description: "When details of a task you're assigned to are changed"
+        }
+      ]
+    },
+    {
+      title: "Comments",
+      items: [
+        {
+          key: "onCommentAdded" as const,
+          label: "New comments on tasks I follow",
+          description: "When someone comments on a task you're involved in"
+        }
+      ]
+    },
+    {
+      title: "Mentions",
+      items: [
+        {
+          key: "onMentionInComment" as const,
+          label: "When I'm mentioned in a comment",
+          description: "When someone @mentions you in a task comment"
         }
       ]
     }

@@ -9,6 +9,10 @@ export type InAppNotificationType =
   | "task_due_soon"         // Task is due within 24 hours
   | "task_overdue"          // Task is past due date
   | "invite_failure"        // Invite failed (existing type, for compatibility)
+  | "task_comment_added"    // New comment added to a followed task
+  | "task_comment_mentioned" // User was @mentioned in a comment
+  | "task_comment_edited"   // Comment was edited (after grace period)
+  | "task_comment_deleted"  // Comment was deleted (after grace period)
 
 // Change detail for task updates
 export type ChangeDetail = {

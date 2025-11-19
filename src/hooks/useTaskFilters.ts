@@ -22,6 +22,7 @@ export type UseTaskFiltersReturn = {
   toggleAssignee: (userId: string) => void
   toggleProject: (projectId: string) => void
   toggleTag: (tag: string) => void
+  toggleColor: (color: string) => void
   setDateFilter: (filter: DateFilterPreset, customRange?: { start: Date; end: Date }) => void
 
   // Boolean filters
@@ -128,6 +129,16 @@ export function useTaskFilters(): UseTaskFiltersReturn {
       tagFilter: prev.tagFilter.includes(tag)
         ? prev.tagFilter.filter((t) => t !== tag)
         : [...prev.tagFilter, tag]
+    }))
+  }, [])
+
+  // Advanced filters - Color
+  const toggleColor = useCallback((color: string) => {
+    setFilters((prev) => ({
+      ...prev,
+      colorFilter: prev.colorFilter.includes(color)
+        ? prev.colorFilter.filter((c) => c !== color)
+        : [...prev.colorFilter, color]
     }))
   }, [])
 
@@ -302,6 +313,7 @@ export function useTaskFilters(): UseTaskFiltersReturn {
       toggleAssignee,
       toggleProject,
       toggleTag,
+      toggleColor,
       setDateFilter,
       setHasSubtasks,
       setHasLinks,
@@ -327,6 +339,7 @@ export function useTaskFilters(): UseTaskFiltersReturn {
       toggleAssignee,
       toggleProject,
       toggleTag,
+      toggleColor,
       setDateFilter,
       setHasSubtasks,
       setHasLinks,
@@ -338,8 +351,7 @@ export function useTaskFilters(): UseTaskFiltersReturn {
       clearHierarchicalFilters,
       clearAllFilters,
       clearSearch,
-      clearQuickFilters,
-      applyFilters
+      clearQuickFilters
     ]
   )
 }

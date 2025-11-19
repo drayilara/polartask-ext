@@ -10,6 +10,8 @@ export type EmailNotificationType =
   | "onCreatedTaskCompleted"
   | "onAssignedTaskCompleted"
   | "onAssignedTaskUpdated"
+  | "onCommentAdded"           // New comment on followed task
+  | "onMentionInComment"       // User @mentioned in comment
 
 /**
  * Check if a user should receive an email notification for a specific event

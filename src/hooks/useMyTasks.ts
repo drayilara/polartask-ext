@@ -43,19 +43,19 @@ function getDateSection(endDate: any): keyof TasksByDateSection {
   const dueDateStart = new Date(dueDate)
   dueDateStart.setHours(0, 0, 0, 0)
 
-  // Overdue: before today
+  // Past Due: before today
   if (dueDateStart < today) return "overdue"
 
-  // Today: same day as today
+  // Due Today: same day as today
   if (isSameDay(dueDateStart, today)) return "today"
 
-  // Upcoming: within next 7 days (not including today)
+  // Next 7 days: within next 7 days (not including today)
   const sevenDaysFromNow = new Date(today)
   sevenDaysFromNow.setDate(today.getDate() + 7)
 
   if (dueDateStart <= sevenDaysFromNow) return "upcoming"
 
-  // Later: more than 7 days away
+  // Future: more than 7 days away
   return "later"
 }
 

@@ -26,7 +26,7 @@ type SectionKey = "all" | "overdue" | "today" | "upcoming" | "later" | "noDate"
 
 /**
  * Determines the intelligent default tab based on task counts.
- * Priority: Today > Overdue > Upcoming > All
+ * Priority: Due Today > Past Due > Next 7 days > All
  */
 function getIntelligentDefaultTab(sectionCounts: Record<SectionKey, number>): SectionKey {
   // 1. Try "Today" first
@@ -56,28 +56,28 @@ const sectionConfig: Record<SectionKey, { title: string; emptyMessage: string; c
     color: "text-slate-700"
   },
   overdue: {
-    title: "Overdue",
-    emptyMessage: "No overdue tasks",
+    title: "Past Due",
+    emptyMessage: "No past due tasks",
     color: "text-rose-600"
   },
   today: {
-    title: "Today",
+    title: "Due Today",
     emptyMessage: "No tasks due today",
     color: "text-slate-700"
   },
   upcoming: {
-    title: "Upcoming",
-    emptyMessage: "No upcoming tasks",
+    title: "Next 7 days",
+    emptyMessage: "No tasks in next 7 days",
     color: "text-indigo-700"
   },
   later: {
-    title: "Later",
-    emptyMessage: "No tasks scheduled for later",
+    title: "Future",
+    emptyMessage: "No future tasks",
     color: "text-amber-600"
   },
   noDate: {
-    title: "No Due Date",
-    emptyMessage: "No tasks without due dates",
+    title: "No Deadline",
+    emptyMessage: "No tasks without deadlines",
     color: "text-slate-600"
   }
 }
@@ -85,9 +85,6 @@ const sectionConfig: Record<SectionKey, { title: string; emptyMessage: string; c
 type MyTasksViewProps = {
   filterControls: UseTaskFiltersReturn
   onTaskCountsChange: (counts: { total: number; filtered: number }) => void
-  projectModalState: { type: "create" | "edit" | "delete" | null; project?: { id: string; name: string } }
-  onProjectModalStateChange: (state: { type: "create" | "edit" | "delete" | null; project?: { id: string; name: string } }) => void
-  lastCreatedProjectId: string | null
   highlightedTaskId: string | null
   statuses: StatusDefinition[]
   availableTags: string[]
@@ -96,9 +93,6 @@ type MyTasksViewProps = {
 export default function MyTasksView({
   filterControls,
   onTaskCountsChange,
-  projectModalState,
-  onProjectModalStateChange,
-  lastCreatedProjectId,
   highlightedTaskId,
   statuses,
   availableTags
@@ -113,6 +107,23 @@ export default function MyTasksView({
     userDoc?.uid
   )
   const { projects } = useProjects(userDoc?.activeWorkspaceId)
+
+  // V2 State
+  const [userSelectedSection, setUserSelectedSection] = useState<SectionKey | null>(null)
+  const [showOnlyMine, setShowOnlyMine] = useState(false)
+  const [taskModalOpen, setTaskModalOpen] = useState(false)
+  const [taskModalStatus, setTaskModalStatus] = useState<TaskStatus>("not_started")
+  const [selectedTask, setSelectedTask] = useState<TaskDoc | null>(null)
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false)
+  const [taskToDelete, setTaskToDelete] = useState<TaskDoc | null>(null)
+
+  // We need useTasks hook for update/delete operations only
+  // Create operations call createTaskDb directly with projectId from the form
+  const { updateTask, deleteTask: deleteTaskFn } = useTasks(
+    userDoc?.activeWorkspaceId,
+    selectedTask?.projectId || taskToDelete?.projectId || null,
+    DEFAULT_STATUSES  // Use default statuses since we only need CRUD functions, not tasksByStatus
+  )
 
   // Helper: Check if a task is complete based on its project's completion statuses
   const isTaskComplete = useCallback((task: TaskDoc): boolean => {
@@ -136,10 +147,6 @@ export default function MyTasksView({
     const statuses = project.statuses ?? DEFAULT_STATUSES
     return statuses.some(s => s.isCompletionState)
   }, [projects])
-
-  // V2 State
-  const [userSelectedSection, setUserSelectedSection] = useState<SectionKey | null>(null)
-  const [showOnlyMine, setShowOnlyMine] = useState(false)
 
   // Apply filters to tasks
   const { filteredTasksByDate, allTasks, filteredTaskCount, sectionCounts } = useMemo(() => {
@@ -237,42 +244,13 @@ export default function MyTasksView({
     onTaskCountsChange({ total: allTasks.length, filtered: filteredTaskCount })
   }, [allTasks.length, filteredTaskCount, onTaskCountsChange])
 
-  // Task modal state
-  const [taskModalOpen, setTaskModalOpen] = useState(false)
-  const [taskModalStatus, setTaskModalStatus] = useState<TaskStatus>("not_started")
-  const [selectedTask, setSelectedTask] = useState<TaskDoc | null>(null)
-  const [drawerVisibility, setDrawerVisibility] = useState(true)
-
-  // Delete confirmation modal state
-  const [deleteModalOpen, setDeleteModalOpen] = useState(false)
-  const [taskToDelete, setTaskToDelete] = useState<TaskDoc | null>(null)
-
-  // We need useTasks hook for update/delete operations only
-  // Create operations call createTaskDb directly with projectId from the form
-  const { updateTask, deleteTask: deleteTaskFn } = useTasks(
-    userDoc?.activeWorkspaceId,
-    selectedTask?.projectId || taskToDelete?.projectId || null,
-    DEFAULT_STATUSES  // Use default statuses since we only need CRUD functions, not tasksByStatus
+  // Memoize defaultProjectId to prevent unstable reference causing infinite loop
+  const defaultProjectId = useMemo(
+    () => filterControls.filters.projectFilter.length === 1
+      ? filterControls.filters.projectFilter[0]
+      : null,
+    [filterControls.filters.projectFilter]
   )
-
-  // Drawer/Modal coordination: Hide drawer when project modal opens, show when it closes
-  useEffect(() => {
-    if (projectModalState.type === "create" && taskModalOpen) {
-      // Hide drawer (but keep it mounted)
-      setDrawerVisibility(false)
-    } else if (projectModalState.type === null && !drawerVisibility) {
-      // Show drawer again when modal closes
-      setDrawerVisibility(true)
-    }
-  }, [projectModalState.type, taskModalOpen, drawerVisibility])
-
-  // Handle newly created project
-  useEffect(() => {
-    if (lastCreatedProjectId && !drawerVisibility) {
-      // Project was successfully created - update selection
-      setSelectedProjectId(lastCreatedProjectId)
-    }
-  }, [lastCreatedProjectId, drawerVisibility])
 
   const handleOpenTaskModal = () => {
     setSelectedTask(null)
@@ -687,21 +665,18 @@ export default function MyTasksView({
       {taskModalOpen && (
         <CreateTaskDrawer
           open={taskModalOpen}
-          visible={drawerVisibility}
           status={taskModalStatus}
           task={selectedTask}
           projects={projects}
-          defaultProjectId={filterControls.filters.projectFilter.length === 1 ? filterControls.filters.projectFilter[0] : null}
+          defaultProjectId={defaultProjectId}
           statuses={statuses}
+          availableTags={availableTags}
           onClose={() => {
             setTaskModalOpen(false)
             setSelectedTask(null)
           }}
           onCreate={handleCreateTask}
           onUpdate={handleUpdateTask}
-          onCreateProject={() => {
-            onProjectModalStateChange({ type: "create" })
-          }}
         />
       )}
 
@@ -721,7 +696,7 @@ export default function MyTasksView({
 
       {/* 3-Column Layout */}
       <div className="px-4 pt-4 pb-6 overflow-x-auto overflow-y-hidden flex-1">
-        <div className="mx-auto max-w-6xl min-w-[900px] flex gap-4 h-full">
+        <div className="max-w-7xl mx-auto min-w-[900px] flex gap-4 h-full">
           {/* Left Rail: Summary Navigation */}
           <aside className="block w-[220px] flex-shrink-0 self-start">
             <nav aria-label="Sections" className="rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
@@ -828,15 +803,6 @@ export default function MyTasksView({
         }
         .animate-card-in {
           animation: card-in 180ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
-        }
-
-        /* Hide scrollbar while keeping scroll functionality */
-        .no-scrollbar {
-          scrollbar-width: none; /* Firefox */
-          -ms-overflow-style: none; /* Internet Explorer 10+ */
-        }
-        .no-scrollbar::-webkit-scrollbar {
-          display: none; /* Chrome, Safari, Opera */
         }
       `}</style>
     </main>

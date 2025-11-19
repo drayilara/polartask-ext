@@ -42,7 +42,7 @@ Handles three message types:
 - `useLeftNav`: Injects PolarTask link into Gmail's left navigation
 - `useAuth`: Handles Google OAuth authentication and invite failures
 - `useInviteCapture`: Captures workspace invite from URL parameters
-- `useMyTasks`: Fetches tasks assigned to current user, organized by date sections (overdue, today, upcoming, later, no date)
+- `useMyTasks`: Fetches tasks assigned to current user, organized by date sections (past due, due today, next 7 days, future, no deadline)
 - `useTaskFilters`: Comprehensive filtering system with search, quick filters, and advanced filters
 - `useTasks`: Manages task CRUD operations for a specific project
 - `useToast`: Toast notification system for user feedback
@@ -57,14 +57,14 @@ Handles three message types:
 3. Canvas shows WelcomeScreen (unauthenticated) or Dashboard (authenticated)
 4. Dashboard has two main views:
    - **Team View** (default): Displays projects (DashProjects) with kanban columns for each project
-   - **My Tasks View**: Personal task list with date-based sections (overdue, today, upcoming, later, no date)
+   - **My Tasks View**: Personal task list with date-based sections (past due, due today, next 7 days, future, no deadline)
 5. Header provides view toggle, search/filter controls, settings, and help/feedback button
 
 ## Core Features
 
 ### My Tasks View (src/components/MyTasksView.tsx)
 Personal task view showing tasks assigned to current user, organized by due date:
-- **Date Sections**: Overdue, Today, Upcoming (next 7 days), Later (>7 days), No Due Date
+- **Date Sections**: Past Due, Due Today, Next 7 days, Future (>7 days), No Deadline
 - **Filtering**: Supports search, quick filters, and advanced filters via `useTaskFilters`
 - **Project Filter**: Filter tasks by specific projects
 - **"Only Mine" Toggle**: Show only tasks where user is sole assignee
@@ -76,7 +76,7 @@ Comprehensive task filtering with multiple dimensions:
 
 #### SearchFilterBar Component (src/components/SearchFilterBar.tsx)
 - **Text Search**: Debounced search across task titles, descriptions, and tags
-- **Quick Filters**: Pre-configured filters (My Tasks, Unassigned, Due This Week, Overdue, High Priority)
+- **Quick Filters**: Pre-configured filters (My Tasks, Unassigned, Due This Week, Past Due, High Priority)
 - **Advanced Filters**: Status, Priority, Assignee, Project, Tags, Date range
 - **Show Completed Toggle**: Control visibility of completed tasks
 - **Active Filter Count**: Badge showing number of active filters
@@ -192,7 +192,7 @@ Pure functions for filtering task lists:
 - `applyAllFilters()`: Main filtering function that combines all filter types
 - `countActiveFilters()`: Counts non-default filters for badge display
 - Handles search queries, quick filters, status/priority/assignee filtering
-- Date-based filtering (today, this week, overdue, custom ranges)
+- Date-based filtering (due today, this week, past due, custom ranges)
 
 ### Task Notifications (src/utils/taskNotifications.ts)
 Email notification system for task events:
@@ -269,3 +269,4 @@ Follow PolarTask motion system (see DESIGN.md):
 - **OAuth Failures**: Verify `package.json` has correct OAuth client ID
 - **Gmail DOM Changes**: If UI doesn't inject, Gmail may have changed selectors (check `.nH.bkK` container)
 - **Shadow DOM Styles**: Styles must be injected into Shadow root, not document head
+- do not build the application unless i tell you to do so

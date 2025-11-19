@@ -57,7 +57,10 @@ const migratePriority = (priority: any): TaskPriority => {
 const cardColorStyles: Record<string, string> = {
   rose: "bg-rose-50",
   sky: "bg-sky-50",
-  emerald: "bg-emerald-50"
+  emerald: "bg-emerald-50",
+  amber: "bg-amber-50",
+  violet: "bg-violet-50",
+  orange: "bg-orange-50"
 }
 
 export default function TaskCard({ task, onClick, onDelete, onToggleComplete, onPointerDown, cardRef, isDragging = false, projectName, highlighted = false, isComplete }: TaskCardProps) {

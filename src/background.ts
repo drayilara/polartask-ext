@@ -212,6 +212,62 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       })()
       return true
 
+    case "SEND_COMMENT_NOTIFICATION":
+      console.log("[BG] SEND_COMMENT_NOTIFICATION message received:", msg.payload)
+
+      ;(async () => {
+        try {
+          const response = await fetch(`${API_BASE_URL}/api/emails/send-comment-notification`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(msg.payload)
+          })
+
+          const data = await response.json()
+
+          if (!response.ok) {
+            console.error("[BG] API error:", data)
+            sendResponse({ ok: false, error: data?.error || 'Failed to send comment notification' })
+            return
+          }
+
+          console.log("[BG] Comment notification sent successfully:", data)
+          sendResponse(data)
+        } catch (e: any) {
+          console.error("[BG] SEND_COMMENT_NOTIFICATION failed:", e?.message || e)
+          sendResponse({ ok: false, error: e?.message || "Failed to send comment notification" })
+        }
+      })()
+      return true
+
+    case "SEND_MENTION_NOTIFICATION":
+      console.log("[BG] SEND_MENTION_NOTIFICATION message received:", msg.payload)
+
+      ;(async () => {
+        try {
+          const response = await fetch(`${API_BASE_URL}/api/emails/send-mention-notification`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(msg.payload)
+          })
+
+          const data = await response.json()
+
+          if (!response.ok) {
+            console.error("[BG] API error:", data)
+            sendResponse({ ok: false, error: data?.error || 'Failed to send mention notification' })
+            return
+          }
+
+          console.log("[BG] Mention notification sent successfully:", data)
+          sendResponse(data)
+        } catch (e: any) {
+          console.error("[BG] SEND_MENTION_NOTIFICATION failed:", e?.message || e)
+          sendResponse({ ok: false, error: e?.message || "Failed to send mention notification" })
+        }
+      })()
+      return true
+
     default:
       return false
   }

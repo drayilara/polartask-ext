@@ -38,7 +38,10 @@ const statusStyles: Record<TaskStatus, { bg: string; text: string; label: string
 const cardColorStyles: Record<string, string> = {
   rose: "bg-rose-50",
   sky: "bg-sky-50",
-  emerald: "bg-emerald-50"
+  emerald: "bg-emerald-50",
+  amber: "bg-amber-50",
+  violet: "bg-violet-50",
+  orange: "bg-orange-50"
 }
 
 export default function MyTaskCard({ task, onClick, onDelete, onToggleComplete, highlighted = false, completionStatusIds }: MyTaskCardProps) {

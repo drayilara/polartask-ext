@@ -15,8 +15,26 @@ const quickFilterLabels: Record<QuickFilterPreset, string> = {
   my_tasks: "My Tasks",
   unassigned: "Unassigned",
   due_this_week: "Due This Week",
-  overdue: "Overdue",
-  high_priority: "High Priority"
+  overdue: "Past Due",
+  high_priority: "Urgent"
+}
+
+const colorLabels: Record<string, string> = {
+  rose: "Rose",
+  sky: "Sky",
+  emerald: "Emerald",
+  amber: "Amber",
+  violet: "Violet",
+  orange: "Orange"
+}
+
+const colorClasses: Record<string, string> = {
+  rose: "bg-rose-200",
+  sky: "bg-sky-200",
+  emerald: "bg-emerald-200",
+  amber: "bg-amber-200",
+  violet: "bg-violet-200",
+  orange: "bg-orange-200"
 }
 
 export default function ActiveFilterBadges({ filterControls, statuses = [] }: ActiveFilterBadgesProps) {
@@ -158,12 +176,32 @@ export default function ActiveFilterBadges({ filterControls, statuses = [] }: Ac
           </Chip>
         )}
 
+        {/* Color Filter Chip */}
+        {filters.colorFilter.length > 0 && (
+          <Chip
+            onRemove={() => {
+              filters.colorFilter.forEach((color) => filterControls.toggleColor(color))
+            }}
+          >
+            <span className="flex items-center gap-1">
+              <span>Colors:</span>
+              {filters.colorFilter.map((c, idx) => (
+                <span key={c} className="flex items-center gap-1">
+                  {idx > 0 && <span className="text-slate-400">,</span>}
+                  <span className={`inline-block w-2 h-2 rounded-full ${colorClasses[c] || 'bg-slate-400'}`} />
+                  <span>{colorLabels[c] || c}</span>
+                </span>
+              ))}
+            </span>
+          </Chip>
+        )}
+
         {/* Date Filter Chip */}
         {filters.dateFilter !== "any" && (
           <Chip onRemove={() => filterControls.setDateFilter("any")}>
-            {filters.dateFilter === "today" && "Today"}
+            {filters.dateFilter === "today" && "Due Today"}
             {filters.dateFilter === "this_week" && "This Week"}
-            {filters.dateFilter === "overdue" && "Overdue"}
+            {filters.dateFilter === "overdue" && "Past Due"}
             {filters.dateFilter === "custom" && "Custom Date Range"}
           </Chip>
         )}

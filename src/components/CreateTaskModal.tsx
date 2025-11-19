@@ -7,6 +7,7 @@ import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
 import type { TaskStatus, TaskPriority, SubtaskDoc, LinkDoc, MailAttachmentDoc, TaskDoc, StatusDefinition } from "~/utils/db"
 import { DEFAULT_STATUSES } from "~/utils/db"
 import { getTagColor } from "~/utils/tagColors"
+import { CommentsSection } from "./CommentsSection"
 // Tag registry sync now happens automatically in db.ts task CRUD operations
 
 /* ---------- Keyframe Animations ---------- */
@@ -33,6 +34,9 @@ const COLOR_PALETTE = [
   { id: "rose", label: "Urgent", style: { background: "#fecdd3", boxShadow: "inset 0 0 0 2px #fda4af" } },
   { id: "sky", label: "Default", style: { background: "#bae6fd", boxShadow: "inset 0 0 0 2px #7dd3fc" } },
   { id: "emerald", label: "Success", style: { background: "#bbf7d0", boxShadow: "inset 0 0 0 2px #86efac" } },
+  { id: "amber", label: "Pending", style: { background: "#fef3c7", boxShadow: "inset 0 0 0 2px #fde68a" } },
+  { id: "violet", label: "Planning", style: { background: "#ede9fe", boxShadow: "inset 0 0 0 2px #ddd6fe" } },
+  { id: "orange", label: "Deadline", style: { background: "#fed7aa", boxShadow: "inset 0 0 0 2px #fdba74" } },
 ]
 
 /* ---------- Priority Migration ---------- */
@@ -1408,6 +1412,17 @@ export default function CreateTaskModal({
             }}
           </Disclosure>
             </section>
+
+            {/* Comments Section - Only show when editing an existing task */}
+            {task && userDoc?.activeWorkspaceId && (
+              <section className="mt-6 px-6">
+                <CommentsSection
+                  taskId={task.id}
+                  projectId={task.projectId}
+                  workspaceId={userDoc.activeWorkspaceId}
+                />
+              </section>
+            )}
           </div>
         </div>
       </div>
