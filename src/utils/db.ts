@@ -1974,3 +1974,87 @@ export async function getComments(
 
   return { comments, lastDoc, hasMore }
 }
+
+// -----------------
+// Saved Filters
+// -----------------
+
+/**
+ * Remove undefined values from object recursively
+ * Firestore doesn't support undefined values, so we need to clean the data
+ */
+function removeUndefinedFields(obj: any): any {
+  if (obj === null || obj === undefined) return null
+  if (Array.isArray(obj)) return obj.map(removeUndefinedFields)
+  if (typeof obj === 'object' && !(obj instanceof Date)) {
+    const cleaned: any = {}
+    Object.entries(obj).forEach(([key, value]) => {
+      if (value !== undefined) {
+        cleaned[key] = removeUndefinedFields(value)
+      }
+    })
+    return cleaned
+  }
+  return obj
+}
+
+export async function createSavedFilter(
+  userId: string,
+  workspaceId: string,
+  name: string,
+  viewType: "team" | "my-tasks",
+  filterState: any,
+  description?: string
+): Promise<string> {
+  // Clean filterState to remove undefined values (Firestore doesn't support undefined)
+  const cleanedFilterState = removeUndefinedFields(filterState)
+
+  const savedFilterRef = await addDoc(collection(db, `users/${userId}/savedFilters`), {
+    name,
+    description: description || "",
+    viewType,
+    workspaceId,
+    filterState: cleanedFilterState,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    lastUsedAt: serverTimestamp()
+  })
+  return savedFilterRef.id
+}
+
+export async function updateSavedFilter(
+  userId: string,
+  filterId: string,
+  updates: Partial<{ name: string; description: string; filterState: any }>
+): Promise<void> {
+  const savedFilterRef = doc(db, `users/${userId}/savedFilters/${filterId}`)
+
+  // Clean filterState if present to remove undefined values
+  const cleanedUpdates = { ...updates }
+  if (cleanedUpdates.filterState) {
+    cleanedUpdates.filterState = removeUndefinedFields(cleanedUpdates.filterState)
+  }
+
+  await updateDoc(savedFilterRef, {
+    ...cleanedUpdates,
+    updatedAt: serverTimestamp()
+  })
+}
+
+export async function updateSavedFilterLastUsed(
+  userId: string,
+  filterId: string
+): Promise<void> {
+  const savedFilterRef = doc(db, `users/${userId}/savedFilters/${filterId}`)
+  await updateDoc(savedFilterRef, {
+    lastUsedAt: serverTimestamp()
+  })
+}
+
+export async function deleteSavedFilter(
+  userId: string,
+  filterId: string
+): Promise<void> {
+  const savedFilterRef = doc(db, `users/${userId}/savedFilters/${filterId}`)
+  await deleteDoc(savedFilterRef)
+}

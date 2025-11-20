@@ -1,4 +1,5 @@
 // src/types/filters.ts
+import type { Timestamp } from "firebase/firestore"
 import type { TaskPriority, TaskStatus } from "~/utils/db"
 
 export type QuickFilterPreset =
@@ -65,4 +66,16 @@ export const defaultFilterState: TaskFilterState = {
   hasSubtasks: null,
   hasLinks: null,
   hasEmails: null
+}
+
+export type SavedFilter = {
+  id: string
+  name: string
+  description?: string
+  viewType: "team" | "my-tasks"
+  workspaceId: string // Track which workspace this filter belongs to
+  filterState: TaskFilterState
+  createdAt: Timestamp
+  updatedAt: Timestamp
+  lastUsedAt: Timestamp
 }

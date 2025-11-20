@@ -6,9 +6,18 @@ import { useUser } from "~/hooks/useUser"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
 import { useProjects } from "~/hooks/useProjects"
 
+// Helper function to format dates as DD/MM/YYYY
+function formatDate(date: Date): string {
+  const day = String(date.getDate()).padStart(2, '0')
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const year = date.getFullYear()
+  return `${day}/${month}/${year}`
+}
+
 type ActiveFilterBadgesProps = {
   filterControls: UseTaskFiltersReturn
   statuses?: StatusDefinition[]
+  onSaveFilter?: () => void
 }
 
 const quickFilterLabels: Record<QuickFilterPreset, string> = {
@@ -37,7 +46,7 @@ const colorClasses: Record<string, string> = {
   orange: "bg-orange-200"
 }
 
-export default function ActiveFilterBadges({ filterControls, statuses = [] }: ActiveFilterBadgesProps) {
+export default function ActiveFilterBadges({ filterControls, statuses = [], onSaveFilter }: ActiveFilterBadgesProps) {
   const { userDoc } = useUser()
   const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
   const { projects } = useProjects(userDoc?.activeWorkspaceId)
@@ -202,12 +211,46 @@ export default function ActiveFilterBadges({ filterControls, statuses = [] }: Ac
             {filters.dateFilter === "today" && "Due Today"}
             {filters.dateFilter === "this_week" && "This Week"}
             {filters.dateFilter === "overdue" && "Past Due"}
-            {filters.dateFilter === "custom" && "Custom Date Range"}
+            {filters.dateFilter === "custom" && (
+              filters.customDateRange?.start
+                ? `Due Date: ${formatDate(filters.customDateRange.start)}`
+                : "Custom Date Range"
+            )}
           </Chip>
         )}
 
-        {/* Clear All Button */}
-        <div className="ml-auto flex items-center gap-2">
+        {/* Task Attributes Filter Chips */}
+        {filters.hasSubtasks !== null && (
+          <Chip onRemove={() => filterControls.setHasSubtasks(null)}>
+            Has Subtasks
+          </Chip>
+        )}
+
+        {filters.hasLinks !== null && (
+          <Chip onRemove={() => filterControls.setHasLinks(null)}>
+            Has Links
+          </Chip>
+        )}
+
+        {filters.hasEmails !== null && (
+          <Chip onRemove={() => filterControls.setHasEmails(null)}>
+            Has Emails
+          </Chip>
+        )}
+
+        {/* Action Buttons */}
+        <div className="ml-auto flex items-center gap-3">
+          {/* Save Filter Button */}
+          {onSaveFilter && (
+            <button
+              onClick={onSaveFilter}
+              className="rounded-2xl bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white shadow hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-400 active:scale-[0.98] transition-transform whitespace-nowrap"
+            >
+              Save Filter
+            </button>
+          )}
+
+          {/* Clear All Button */}
           <button
             onClick={filterControls.clearAllFilters}
             className="text-xs text-slate-600 hover:text-slate-900 underline underline-offset-2 transition-colors duration-[120ms] active:scale-95"

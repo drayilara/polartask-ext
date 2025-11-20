@@ -7,11 +7,14 @@ import InviteMember from "./InviteMember"
 import SettingsDrawer from "./SettingsDrawer"
 import GetHelpModal from "./GetHelpModal"
 import GiveFeedbackModal from "./GiveFeedbackModal"
+import FilterDialog from "./FilterDialog"
+import SaveFilterDialog from "./SaveFilterDialog"
 import ConfirmDialog from "./ConfirmDialog"
 import ToastContainer from "./Toast"
 import ActiveFilterBadges from "./ActiveFilterBadges"
 import { ToastProvider } from "~/context/ToastContext"
 import { useTaskFilters } from "~/hooks/useTaskFilters"
+import { useSavedFilters } from "~/hooks/useSavedFilters"
 import { useUser } from "~/hooks/useUser"
 import { useProjects } from "~/hooks/useProjects"
 import { useWorkspaces } from "~/hooks/useWorkspaces"
@@ -21,12 +24,16 @@ import { useAuth } from "~/hooks/useAuth"
 import { useToast } from "~/hooks/useToast"
 import { track } from "~/utils/analytics"
 import { DEFAULT_STATUSES, type StatusDefinition } from "~/utils/db"
+import type { SavedFilter, TaskFilterState } from "~/types/filters"
 
 export default function DashboardWrapper() {
   const [inviteModalOpen, setInviteModalOpen] = useState<boolean>(false)
   const [settingsModalOpen, setSettingsModalOpen] = useState<boolean>(false)
   const [helpModalOpen, setHelpModalOpen] = useState<boolean>(false)
   const [feedbackModalOpen, setFeedbackModalOpen] = useState<boolean>(false)
+  const [filterDialogOpen, setFilterDialogOpen] = useState<boolean>(false)
+  const [saveFilterDialogOpen, setSaveFilterDialogOpen] = useState<boolean>(false)
+  const [editingFilter, setEditingFilter] = useState<SavedFilter | null>(null)
   const [viewMode, setViewMode] = useState<"team" | "my-tasks">("team")
   const [highlightedTaskId, setHighlightedTaskId] = useState<string | null>(null)
 
@@ -47,6 +54,30 @@ export default function DashboardWrapper() {
   const filterControls = useMemo(
     () => (viewMode === "team" ? teamFilterControls : myTasksFilterControls),
     [viewMode, teamFilterControls, myTasksFilterControls]
+  )
+
+  // Saved filters - separate for each view
+  const teamSavedFilters = useSavedFilters(
+    userDoc?.uid,
+    userDoc?.activeWorkspaceId,
+    "team",
+    teamFilterControls,
+    projects,
+    members
+  )
+  const myTasksSavedFilters = useSavedFilters(
+    userDoc?.uid,
+    userDoc?.activeWorkspaceId,
+    "my-tasks",
+    myTasksFilterControls,
+    projects,
+    members
+  )
+
+  // Use the appropriate saved filters based on current view
+  const savedFiltersControl = useMemo(
+    () => (viewMode === "team" ? teamSavedFilters : myTasksSavedFilters),
+    [viewMode, teamSavedFilters, myTasksSavedFilters]
   )
 
   // Check if current user is admin/owner for invite permissions
@@ -183,6 +214,37 @@ export default function DashboardWrapper() {
 
     // Track feedback modal opened
     track.feedbackModalOpened()
+  }
+
+  const handleOpenSaveFilterDialog = () => {
+    setEditingFilter(null)
+    setSaveFilterDialogOpen(true)
+  }
+
+  const handleEditFilter = (filter: SavedFilter) => {
+    setEditingFilter(filter)
+    setSaveFilterDialogOpen(true)
+  }
+
+  const handleSaveFilter = async (name: string, description?: string, filterState?: TaskFilterState) => {
+    if (editingFilter && userDoc?.uid) {
+      // Update existing filter (name, description, and filterState if provided)
+      const { updateSavedFilter } = await import("~/utils/db")
+      const updates: { name: string; description?: string; filterState?: any } = {
+        name,
+        description
+      }
+
+      // If filterState is provided, include it in the update
+      if (filterState) {
+        updates.filterState = filterState
+      }
+
+      await updateSavedFilter(userDoc.uid, editingFilter.id, updates)
+    } else {
+      // Create new filter
+      await savedFiltersControl.saveCurrentFilter(name, description)
+    }
   }
 
   const handleLogOut = () => {
@@ -523,6 +585,35 @@ export default function DashboardWrapper() {
           onClose={() => setFeedbackModalOpen(false)}
         />
 
+        <FilterDialog
+          open={filterDialogOpen}
+          onOpenChange={setFilterDialogOpen}
+          filterControls={filterControls}
+          savedFiltersControl={savedFiltersControl}
+          onEditFilter={handleEditFilter}
+          projects={projects}
+          members={members}
+          workspaceTags={workspaceTags}
+          viewMode={viewMode}
+        />
+
+        <SaveFilterDialog
+          open={saveFilterDialogOpen}
+          onClose={() => {
+            setSaveFilterDialogOpen(false)
+            setEditingFilter(null)
+          }}
+          onSave={handleSaveFilter}
+          activeFilterCount={filterControls.activeFilterCount}
+          mode={editingFilter ? "edit" : "create"}
+          existingFilter={editingFilter}
+          filterControls={filterControls}
+          statuses={statusesForFilters}
+          projects={projects}
+          members={members}
+          userDoc={userDoc}
+        />
+
         {/* Create/Edit Workspace Modal */}
         {(workspaceModalState.type === "create" || workspaceModalState.type === "edit") && (
           <div
@@ -773,6 +864,7 @@ export default function DashboardWrapper() {
           onGetHelpClick={handleOpenHelpModal}
           onGiveFeedbackClick={handleOpenFeedbackModal}
           onLogOut={handleLogOut}
+          onOpenFilters={() => setFilterDialogOpen(true)}
           viewMode={viewMode}
           onViewModeChange={handleViewModeChange}
           filterControls={filterControls}
@@ -800,6 +892,7 @@ export default function DashboardWrapper() {
         <ActiveFilterBadges
           filterControls={filterControls}
           statuses={viewMode === "my-tasks" ? myTasksStatuses : activeProjectStatuses}
+          onSaveFilter={handleOpenSaveFilterDialog}
         />
 
         {viewMode === "team" ? (

@@ -661,24 +661,22 @@ export default function MyTasksView({
 
   return (
     <main className="flex-1 overflow-hidden flex flex-col h-full bg-slate-50">
-      {/* Task Creation/Edit Drawer - Only render when open for better performance */}
-      {taskModalOpen && (
-        <CreateTaskDrawer
-          open={taskModalOpen}
-          status={taskModalStatus}
-          task={selectedTask}
-          projects={projects}
-          defaultProjectId={defaultProjectId}
-          statuses={statuses}
-          availableTags={availableTags}
-          onClose={() => {
-            setTaskModalOpen(false)
-            setSelectedTask(null)
-          }}
-          onCreate={handleCreateTask}
-          onUpdate={handleUpdateTask}
-        />
-      )}
+      {/* Task Creation/Edit Drawer */}
+      <CreateTaskDrawer
+        open={taskModalOpen}
+        status={taskModalStatus}
+        task={selectedTask}
+        projects={projects}
+        defaultProjectId={defaultProjectId}
+        statuses={statuses}
+        availableTags={availableTags}
+        onClose={() => {
+          setTaskModalOpen(false)
+          setSelectedTask(null)
+        }}
+        onCreate={handleCreateTask}
+        onUpdate={handleUpdateTask}
+      />
 
       {/* Delete Confirmation Dialog */}
       <ConfirmDialog

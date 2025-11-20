@@ -26,6 +26,7 @@ type DashHeaderProps = {
   onGetHelpClick: () => void
   onGiveFeedbackClick: () => void
   onLogOut: () => void
+  onOpenFilters?: () => void
   viewMode: "team" | "my-tasks"
   onViewModeChange: (mode: "team" | "my-tasks") => void
   filterControls: UseTaskFiltersReturn
@@ -56,6 +57,7 @@ export default function DashHeader({
   onGetHelpClick,
   onGiveFeedbackClick,
   onLogOut,
+  onOpenFilters,
   viewMode,
   onViewModeChange,
   filterControls,
@@ -123,7 +125,7 @@ export default function DashHeader({
             totalTaskCount={totalTaskCount}
             filteredTaskCount={filteredTaskCount}
             availableTags={availableTags}
-            statuses={statuses}
+            onOpenFilters={onOpenFilters}
           />
           <NotificationIcon onClick={() => setNotificationDrawerOpen(true)} />
           <FeedbackDropdown

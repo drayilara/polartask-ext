@@ -10,6 +10,7 @@ type DrawerProps = {
   submitLabel?: string
   submitDisabled?: boolean
   isSubmitting?: boolean
+  hideCancelButton?: boolean  // Hide the cancel button in header
   children: ReactNode
 }
 
@@ -23,6 +24,7 @@ export function Drawer({
   submitLabel = "Save",
   submitDisabled = false,
   isSubmitting = false,
+  hideCancelButton = false,
   children
 }: DrawerProps) {
   const handleCancel = () => {
@@ -72,13 +74,15 @@ export function Drawer({
         <div className="flex justify-between items-center border-b border-slate-100 px-6 py-4 bg-white/70 backdrop-blur supports-[backdrop-filter]:bg-white/60">
           <h2 className="text-xl font-semibold text-slate-800">{title}</h2>
           <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={handleCancel}
-              className="px-4 py-2 text-sm font-medium text-slate-600 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors"
-            >
-              Cancel
-            </button>
+            {!hideCancelButton && (
+              <button
+                type="button"
+                onClick={handleCancel}
+                className="px-4 py-2 text-sm font-medium text-slate-600 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors"
+              >
+                Cancel
+              </button>
+            )}
             {onSubmit && (
               <button
                 type="button"
