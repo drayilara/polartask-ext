@@ -4,13 +4,16 @@ import AccountSection from "./settings/AccountSection"
 import WorkspaceGeneralSection from "./settings/WorkspaceGeneralSection"
 import PeopleManagementSection from "./settings/PeopleManagementSection"
 import NotificationsSection from "./settings/NotificationsSection"
+import BillingSection from "./settings/BillingSection"
+import { useUser } from "~/hooks/useUser"
+import { useCurrentUserRole } from "~/hooks/useCurrentUserRole"
 
 type SettingsDrawerProps = {
   open: boolean
   onClose: () => void
 }
 
-type TabId = "account" | "workspace" | "people" | "notifications"
+type TabId = "account" | "workspace" | "people" | "notifications" | "billing"
 
 type Tab = {
   id: TabId
@@ -59,6 +62,16 @@ const tabs: Tab[] = [
         <path strokeLinecap="round" strokeLinejoin="round" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
       </svg>
     )
+  },
+  {
+    id: "billing",
+    label: "Billing",
+    section: "WORKSPACE",
+    icon: (isActive) => (
+      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.6}>
+        <path strokeLinecap="round" strokeLinejoin="round" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
+      </svg>
+    )
   }
 ]
 
@@ -102,8 +115,30 @@ function NotificationsContent() {
   )
 }
 
+function BillingContent() {
+  return (
+    <div className="max-w-2xl">
+      <h2 className="text-lg font-semibold text-slate-900 mb-6">Billing</h2>
+      <BillingSection />
+    </div>
+  )
+}
+
 export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
   const [activeTab, setActiveTab] = useState<TabId>("account")
+  const { userDoc } = useUser()
+  const { role } = useCurrentUserRole(userDoc?.activeWorkspaceId, userDoc?.uid)
+
+  // Check if user is admin or owner
+  const isAdminOrOwner = role === "admin" || role === "owner"
+
+  // Filter tabs based on role - only show workspace, people, and billing to admins/owners
+  const availableTabs = tabs.filter(tab => {
+    if (tab.id === "workspace" || tab.id === "people" || tab.id === "billing") {
+      return isAdminOrOwner
+    }
+    return true
+  })
 
   return (
     <Drawer
@@ -123,7 +158,7 @@ export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
                 </h4>
               </div>
               <nav className="space-y-1 px-3">
-                {tabs
+                {availableTabs
                   .filter((tab) => tab.section === "ACCOUNT")
                   .map((tab) => (
                     <button
@@ -154,7 +189,7 @@ export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
                 </h4>
               </div>
               <nav className="space-y-1 px-3">
-                {tabs
+                {availableTabs
                   .filter((tab) => tab.section === "WORKSPACE")
                   .map((tab) => (
                     <button
@@ -184,9 +219,10 @@ export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
           {/* Content */}
           <div className="flex-1 overflow-y-auto p-6">
             {activeTab === "account" && <AccountContent />}
-            {activeTab === "workspace" && <WorkspaceContent />}
-            {activeTab === "people" && <PeopleContent />}
+            {activeTab === "workspace" && isAdminOrOwner && <WorkspaceContent />}
+            {activeTab === "people" && isAdminOrOwner && <PeopleContent />}
             {activeTab === "notifications" && <NotificationsContent />}
+            {activeTab === "billing" && isAdminOrOwner && <BillingContent />}
           </div>
         </div>
       </div>

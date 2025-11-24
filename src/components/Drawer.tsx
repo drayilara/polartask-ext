@@ -4,13 +4,14 @@ type DrawerProps = {
   isOpen: boolean
   isVisible?: boolean  // Controls visual visibility when mounted
   onClose: () => void
-  title: string
+  title: string | ReactNode
   onCancel?: () => void
   onSubmit?: () => void
   submitLabel?: string
   submitDisabled?: boolean
   isSubmitting?: boolean
   hideCancelButton?: boolean  // Hide the cancel button in header
+  customHeader?: boolean  // If true, title will be rendered as custom JSX
   children: ReactNode
 }
 
@@ -25,6 +26,7 @@ export function Drawer({
   submitDisabled = false,
   isSubmitting = false,
   hideCancelButton = false,
+  customHeader = false,
   children
 }: DrawerProps) {
   const handleCancel = () => {
@@ -71,33 +73,37 @@ export function Drawer({
         }}
       >
         {/* Header */}
-        <div className="flex justify-between items-center border-b border-slate-100 px-6 py-4 bg-white/70 backdrop-blur supports-[backdrop-filter]:bg-white/60">
-          <h2 className="text-xl font-semibold text-slate-800">{title}</h2>
-          <div className="flex gap-2">
-            {!hideCancelButton && (
-              <button
-                type="button"
-                onClick={handleCancel}
-                className="px-4 py-2 text-sm font-medium text-slate-600 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors"
-              >
-                Cancel
-              </button>
-            )}
-            {onSubmit && (
-              <button
-                type="button"
-                onClick={handleSubmit}
-                disabled={submitDisabled || isSubmitting}
-                className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 disabled:cursor-not-allowed rounded-lg transition-colors"
-              >
-                {isSubmitting ? "Saving..." : submitLabel}
-              </button>
-            )}
+        {customHeader ? (
+          <>{title}</>
+        ) : (
+          <div className="flex justify-between items-center border-b border-slate-100 px-6 py-4 bg-white/70 backdrop-blur supports-[backdrop-filter]:bg-white/60">
+            <h2 className="text-xl font-semibold text-slate-800">{title as string}</h2>
+            <div className="flex gap-2">
+              {!hideCancelButton && (
+                <button
+                  type="button"
+                  onClick={handleCancel}
+                  className="px-4 py-2 text-sm font-medium text-slate-600 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors"
+                >
+                  Cancel
+                </button>
+              )}
+              {onSubmit && (
+                <button
+                  type="button"
+                  onClick={handleSubmit}
+                  disabled={submitDisabled || isSubmitting}
+                  className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 disabled:cursor-not-allowed rounded-lg transition-colors"
+                >
+                  {isSubmitting ? "Saving..." : submitLabel}
+                </button>
+              )}
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto px-6 py-6">{children}</div>
+        <div className="flex-1 overflow-y-auto px-6 pt-6">{children}</div>
       </div>
     </>
   )

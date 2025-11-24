@@ -31,10 +31,69 @@ After running `npm run dev`, load the extension from `build/chrome-mv3-dev` in C
 - Self-heals if Gmail swaps the DOM pane via MutationObserver
 
 ### Background Script (src/background.ts)
-Handles three message types:
+**IMPORTANT**: Background scripts have full API access without CORS restrictions. Always use this pattern for API calls from content scripts.
+
+#### Message Types Handled:
 - `PT_GOOGLE_OAUTH`: Initiates Google OAuth flow using `chrome.identity.launchWebAuthFlow`
 - `SEND_EMAIL`: Sends workspace invite emails via Resend API
+- `SEND_BATCH_EMAIL`: Sends batch workspace invites
+- `SEND_TASK_NOTIFICATION`: Sends task assignment notifications
+- `SEND_TASK_COMPLETION`: Sends task completion notifications
+- `SEND_TASK_UPDATE`: Sends task update notifications
+- `SEND_COMMENT_NOTIFICATION`: Sends comment notifications
+- `SEND_MENTION_NOTIFICATION`: Sends @mention notifications
 - `SEND_SLACK_NOTIFICATION`: Sends feedback/support requests to Slack webhook
+- `SYNC_SUBSCRIPTION_QUANTITY`: Syncs Stripe subscription quantity with workspace member count
+
+#### Background Script Pattern for API Calls
+**When to use**: Any time you need to make API calls from content scripts or React components
+
+**Why**: Content scripts run in the context of the web page (mail.google.com) and are subject to CORS restrictions. Background scripts have full API access.
+
+**Pattern**:
+1. Add message handler in `src/background.ts`:
+```typescript
+case "YOUR_MESSAGE_TYPE":
+  (async () => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/your-endpoint`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(msg.payload)
+      })
+      const data = await response.json()
+      if (!response.ok) {
+        sendResponse({ ok: false, error: data?.error || 'Failed' })
+        return
+      }
+      sendResponse(data)
+    } catch (e: any) {
+      sendResponse({ ok: false, error: e?.message })
+    }
+  })()
+  return true // Required for async sendResponse
+```
+
+2. Send message from content script/component:
+```typescript
+chrome.runtime.sendMessage(
+  { type: "YOUR_MESSAGE_TYPE", payload: { /* your data */ } },
+  (response) => {
+    if (response?.ok !== false) {
+      console.log('Success:', response)
+    } else {
+      console.error('Error:', response?.error)
+    }
+  }
+)
+```
+
+**Examples**:
+- Email sending: `SEND_EMAIL`, `SEND_BATCH_EMAIL`
+- Notifications: `SEND_TASK_NOTIFICATION`, `SEND_COMMENT_NOTIFICATION`
+- Billing: `SYNC_SUBSCRIPTION_QUANTITY`
+
+**DO NOT**: Make direct `fetch()` calls from content scripts to external APIs - they will be blocked by CORS
 
 ### Key Hooks
 - `useGmailMount`: Manages Shadow DOM lifecycle, mounts/unmounts React root in Gmail

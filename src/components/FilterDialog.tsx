@@ -54,6 +54,38 @@ function capitalizeFirst(str: string): string {
   return str.charAt(0).toUpperCase() + str.slice(1)
 }
 
+// Helper to get initials from name or email
+function getInitials(name: string | undefined, email: string): string {
+  if (name && name.trim()) {
+    const parts = name.trim().split(' ')
+    if (parts.length >= 2) {
+      return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
+    }
+    return parts[0].substring(0, 2).toUpperCase()
+  }
+  return email.substring(0, 2).toUpperCase()
+}
+
+// Helper to generate consistent color from string
+function getAvatarColor(str: string): string {
+  const colors = [
+    'bg-rose-500',
+    'bg-sky-500',
+    'bg-emerald-500',
+    'bg-amber-500',
+    'bg-violet-500',
+    'bg-orange-500',
+    'bg-pink-500',
+    'bg-cyan-500',
+    'bg-teal-500',
+  ]
+  let hash = 0
+  for (let i = 0; i < str.length; i++) {
+    hash = str.charCodeAt(i) + ((hash << 5) - hash)
+  }
+  return colors[Math.abs(hash) % colors.length]
+}
+
 export default function FilterDialog({
   open,
   onOpenChange,
@@ -69,6 +101,8 @@ export default function FilterDialog({
   const [customDate, setCustomDate] = useState<string>("")
   const [isVisible, setIsVisible] = useState(false)
   const [deleteConfirm, setDeleteConfirm] = useState<SavedFilter | null>(null)
+  const [filterSearch, setFilterSearch] = useState<string>("")
+  const [debouncedSearch, setDebouncedSearch] = useState<string>("")
 
   // Progressive visibility for smooth animation
   useEffect(() => {
@@ -79,8 +113,19 @@ export default function FilterDialog({
       })
     } else {
       setIsVisible(false)
+      // Reset search when drawer closes
+      setFilterSearch("")
+      setDebouncedSearch("")
     }
   }, [open])
+
+  // Debounce search input (300ms)
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(filterSearch.toLowerCase().trim())
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [filterSearch])
 
   // Collect all unique statuses from all projects
   const allStatuses = useMemo(() => {
@@ -115,6 +160,12 @@ export default function FilterDialog({
   const handleApplySavedFilter = async (filter: SavedFilter) => {
     if (!savedFiltersControl) return
 
+    // Check if clicking on already active filter - if so, deactivate it
+    if (filter.id === savedFiltersControl.activeFilterId) {
+      filterControls.clearAllFilters()
+      return
+    }
+
     try {
       const validationResult = await savedFiltersControl.applySavedFilter(filter.id)
 
@@ -125,8 +176,7 @@ export default function FilterDialog({
         })
       }
 
-      // Close dialog after applying filter
-      onOpenChange(false)
+      // Don't close drawer - only "Apply Filter" button should close it
     } catch (error) {
       console.error("Error applying filter:", error)
       showToast({
@@ -176,28 +226,241 @@ export default function FilterDialog({
     return count
   }
 
+  // Filter matching helpers
+  const matchesSearch = (text: string, query: string): boolean => {
+    return text.toLowerCase().includes(query)
+  }
+
+  const getVisibleSavedFilters = useMemo(() => {
+    if (!savedFiltersControl || !debouncedSearch) return savedFiltersControl?.savedFilters || []
+
+    return savedFiltersControl.savedFilters.filter(filter => {
+      const nameMatch = matchesSearch(filter.name, debouncedSearch)
+      const descMatch = filter.description ? matchesSearch(filter.description, debouncedSearch) : false
+      return nameMatch || descMatch
+    })
+  }, [savedFiltersControl?.savedFilters, debouncedSearch])
+
+  const getVisibleQuickFilters = useMemo(() => {
+    if (!debouncedSearch) return ["my_tasks", "unassigned", "due_this_week", "overdue", "high_priority"] as const
+
+    return (["my_tasks", "unassigned", "due_this_week", "overdue", "high_priority"] as const).filter(preset =>
+      matchesSearch(QUICK_FILTER_LABELS[preset], debouncedSearch)
+    )
+  }, [debouncedSearch])
+
+  const getVisibleStatuses = useMemo(() => {
+    if (!debouncedSearch) return allStatuses
+
+    return allStatuses.filter(status =>
+      matchesSearch(status.label, debouncedSearch) || matchesSearch("status", debouncedSearch)
+    )
+  }, [allStatuses, debouncedSearch])
+
+  const getVisiblePriorities = useMemo(() => {
+    if (!debouncedSearch) return ["standard", "priority", "urgent"] as const
+
+    return (["standard", "priority", "urgent"] as const).filter(priority =>
+      matchesSearch(PRIORITY_LABELS[priority], debouncedSearch) || matchesSearch("priority", debouncedSearch)
+    )
+  }, [debouncedSearch])
+
+  const getVisibleMembers = useMemo(() => {
+    if (!debouncedSearch) return members
+
+    return members.filter(member => {
+      const nameMatch = member.displayName ? matchesSearch(member.displayName, debouncedSearch) : false
+      const emailMatch = member.email ? matchesSearch(member.email, debouncedSearch) : false
+      const assigneeMatch = matchesSearch("assignee", debouncedSearch) || matchesSearch("assignees", debouncedSearch)
+      return nameMatch || emailMatch || assigneeMatch
+    })
+  }, [members, debouncedSearch])
+
+  const getVisibleTags = useMemo(() => {
+    if (!debouncedSearch) return workspaceTags
+
+    return workspaceTags.filter(tag =>
+      matchesSearch(tag, debouncedSearch) || matchesSearch("tag", debouncedSearch) || matchesSearch("tags", debouncedSearch)
+    )
+  }, [workspaceTags, debouncedSearch])
+
+  const showSavedFiltersSection = savedFiltersControl && (debouncedSearch === "" || getVisibleSavedFilters.length > 0 || matchesSearch("saved filters", debouncedSearch))
+  const showQuickFiltersSection = viewMode === "team" && (debouncedSearch === "" || getVisibleQuickFilters.length > 0 || matchesSearch("quick filters", debouncedSearch))
+  const showStatusSection = viewMode === "team" && (debouncedSearch === "" || getVisibleStatuses.length > 0 || matchesSearch("status", debouncedSearch))
+  const showPrioritySection = debouncedSearch === "" || getVisiblePriorities.length > 0 || matchesSearch("priority", debouncedSearch)
+  const showAssigneesSection = viewMode === "team" && members.length > 0 && (debouncedSearch === "" || getVisibleMembers.length > 0 || matchesSearch("assignees", debouncedSearch))
+  const showTagsSection = workspaceTags.length > 0 && (debouncedSearch === "" || getVisibleTags.length > 0 || matchesSearch("tags", debouncedSearch))
+  const showColorSection = debouncedSearch === "" || matchesSearch("card colors", debouncedSearch) || matchesSearch("color", debouncedSearch)
+  const showDateSection = debouncedSearch === "" || matchesSearch("due date", debouncedSearch) || matchesSearch("date", debouncedSearch)
+  const showAttributesSection = debouncedSearch === "" || matchesSearch("task attributes", debouncedSearch) || matchesSearch("attributes", debouncedSearch) || matchesSearch("has subtasks", debouncedSearch) || matchesSearch("subtasks", debouncedSearch) || matchesSearch("has links", debouncedSearch) || matchesSearch("links", debouncedSearch) || matchesSearch("has emails", debouncedSearch) || matchesSearch("emails", debouncedSearch) || matchesSearch("has", debouncedSearch)
+
+  const hasAnyResults = showSavedFiltersSection || showQuickFiltersSection || showStatusSection || showPrioritySection || showAssigneesSection || showTagsSection || showColorSection || showDateSection || showAttributesSection
+
   if (!open) return null
 
   return (
     <>
-    <Drawer
-      isOpen={open}
-      isVisible={isVisible}
-      onClose={() => onOpenChange(false)}
-      title="Filters"
-      hideCancelButton={true}
-    >
+    {/* Custom Drawer Layout with Fixed Footer */}
+    {open && (
+      <>
+        {/* Overlay */}
+        <div
+          className="fixed inset-0 bg-black/30 backdrop-blur-sm transition-opacity duration-300"
+          style={{
+            zIndex: 9999,
+            opacity: isVisible ? 1 : 0,
+            pointerEvents: isVisible ? 'auto' : 'none'
+          }}
+          onClick={() => onOpenChange(false)}
+        />
+
+        {/* Drawer Panel */}
+        <div
+          className={`fixed top-0 right-0 h-full bg-white shadow-2xl border-l border-slate-200 flex flex-col transform transition-transform duration-300 ease-in-out ${
+            isVisible ? 'translate-x-0' : 'translate-x-full'
+          }`}
+          style={{
+            width: "min(720px, 80vw)",
+            minWidth: "420px",
+            zIndex: 10000
+          }}
+        >
+          {/* Header */}
+          <div className="bg-gradient-to-r from-slate-800 to-slate-900 px-8 py-6 flex items-center justify-between flex-shrink-0">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 bg-indigo-600 rounded-lg flex items-center justify-center">
+                <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" />
+                </svg>
+              </div>
+              <h2 className="text-2xl font-bold text-white">Filters</h2>
+              {filterControls.activeFilterCount > 0 && (
+                <span className="px-3 py-1 bg-indigo-500 text-white text-sm font-bold rounded-full">
+                  {filterControls.activeFilterCount}
+                </span>
+              )}
+            </div>
+            <button
+              onClick={() => onOpenChange(false)}
+              className="text-slate-300 hover:text-white transition-colors"
+            >
+              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
+
+          {/* Scrollable Body */}
+          <div className="flex-1 overflow-y-auto px-6 pt-6 pb-6">
+      <style>{`
+        @keyframes fadeIn {
+          from { opacity: 0; transform: translateY(-5px); }
+          to { opacity: 1; transform: translateY(0); }
+        }
+
+        .filter-pill {
+          transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+
+        .filter-pill:hover {
+          transform: translateY(-1px);
+        }
+
+        .filter-pill:active {
+          transform: translateY(0);
+        }
+
+        .color-filter-button {
+          transition: all 0.2s ease;
+        }
+
+        .color-filter-button:hover {
+          transform: scale(1.1);
+        }
+
+        .section-fade-in {
+          animation: fadeIn 0.3s ease-out;
+        }
+      `}</style>
       <div className="space-y-6">
+        {/* Search Input */}
+        <div className="sticky top-0 z-20 pb-4 -mt-2">
+          <div className="relative">
+            <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
+              <svg className="w-5 h-5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+              </svg>
+            </div>
+            <input
+              type="text"
+              value={filterSearch}
+              onChange={(e) => setFilterSearch(e.target.value)}
+              placeholder="Search filters..."
+              className="w-full pl-11 pr-10 py-3 bg-white border-2 border-slate-200 rounded-xl text-sm text-slate-700 placeholder-slate-400 focus:outline-none focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 transition-all"
+            />
+            {filterSearch && (
+              <button
+                onClick={() => {
+                  setFilterSearch("")
+                  setDebouncedSearch("")
+                }}
+                className="absolute inset-y-0 right-0 pr-4 flex items-center text-slate-400 hover:text-slate-600 transition-colors"
+              >
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            )}
+          </div>
+          {debouncedSearch && (
+            <p className="mt-2 text-xs text-slate-500 px-1">
+              Searching for "{debouncedSearch}"
+            </p>
+          )}
+        </div>
+
+        {/* Empty State */}
+        {debouncedSearch && !hasAnyResults && (
+          <div className="text-center py-12 bg-slate-50 rounded-xl border-2 border-slate-200">
+            <svg
+              className="w-12 h-12 mx-auto text-slate-300 mb-3"
+              fill="none"
+              stroke="currentColor"
+              viewBox="0 0 24 24"
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth={1.5}
+                d="M9.172 16.172a4 4 0 015.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
+              />
+            </svg>
+            <p className="text-base font-semibold text-slate-700 mb-1">No filters found</p>
+            <p className="text-sm text-slate-500">
+              Try a different search term or{" "}
+              <button
+                onClick={() => {
+                  setFilterSearch("")
+                  setDebouncedSearch("")
+                }}
+                className="text-indigo-600 hover:text-indigo-700 font-medium underline"
+              >
+                clear search
+              </button>
+            </p>
+          </div>
+        )}
+
         {/* Saved Filters Section */}
-        {savedFiltersControl && (
+        {showSavedFiltersSection && savedFiltersControl && (
           <>
-            <div>
-              <div className="flex items-center justify-between mb-3">
+            <div className="section-fade-in">
+              <div className="flex items-center justify-between mb-4">
                 <div>
-                  <h3 className="text-sm font-semibold text-slate-900">
+                  <h3 className="text-lg font-bold text-slate-900 mb-1">
                     Saved Filters
                   </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
+                  <p className="text-sm text-slate-500">
                     One-click presets for your most used filters
                   </p>
                 </div>
@@ -207,7 +470,7 @@ export default function FilterDialog({
                 <div className="text-center py-4 text-sm text-slate-500">
                   Loading...
                 </div>
-              ) : savedFiltersControl.savedFilters.length === 0 ? (
+              ) : getVisibleSavedFilters.length === 0 && !debouncedSearch ? (
                 <div className="text-center py-6 bg-slate-50 rounded-xl border border-slate-200">
                   <svg
                     className="w-10 h-10 mx-auto text-slate-300 mb-2"
@@ -227,10 +490,10 @@ export default function FilterDialog({
                     Apply filters and click "Save Filter" to save them
                   </p>
                 </div>
-              ) : (
+              ) : getVisibleSavedFilters.length > 0 ? (
                 <>
                   <div className="space-y-2">
-                    {savedFiltersControl.savedFilters.map((filter) => {
+                    {getVisibleSavedFilters.map((filter) => {
                       const filterCount = countActiveFilters(filter)
                       const isActive = filter.id === savedFiltersControl.activeFilterId
 
@@ -239,9 +502,9 @@ export default function FilterDialog({
                           key={filter.id}
                           onClick={() => handleApplySavedFilter(filter)}
                           className={cn(
-                            "group w-full flex items-center justify-between rounded-xl border px-3 py-2.5 text-left transition-all duration-[var(--motion-d2)]",
+                            "group w-full flex items-center justify-between rounded-xl border-2 px-5 py-4 text-left transition-all",
                             isActive
-                              ? "border-indigo-400 bg-indigo-50/50 shadow-sm"
+                              ? "border-indigo-300 bg-gradient-to-r from-indigo-50 to-blue-50 shadow-sm"
                               : "border-slate-200 bg-white hover:bg-slate-50 hover:border-slate-300"
                           )}
                         >
@@ -258,7 +521,7 @@ export default function FilterDialog({
 
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5 mb-0.5">
-                                <span className="text-sm font-medium text-slate-900 truncate">
+                                <span className="text-base font-semibold text-slate-900 truncate">
                                   {capitalizeFirst(filter.name)}
                                 </span>
                                 {isActive && (
@@ -279,10 +542,10 @@ export default function FilterDialog({
                             {/* Filter count badge */}
                             <span
                               className={cn(
-                                "text-[11px] px-2 py-0.5 rounded-full border font-medium transition-colors duration-[var(--motion-d1)]",
+                                "text-sm px-3 py-1 rounded-full border font-medium transition-colors",
                                 isActive
-                                  ? "border-indigo-500/60 text-indigo-700 bg-indigo-100/60"
-                                  : "border-slate-300 text-slate-600 bg-slate-100 group-hover:border-slate-400"
+                                  ? "border-indigo-300 text-slate-600 bg-white group-hover:border-indigo-300"
+                                  : "border-slate-200 text-slate-600 bg-white group-hover:border-indigo-300"
                               )}
                             >
                               {filterCount} {filterCount === 1 ? "filter" : "filters"}
@@ -323,48 +586,50 @@ export default function FilterDialog({
                   </div>
 
                   {/* Info Footer */}
-                  <div className="pt-3 mt-2 border-t border-slate-200">
-                    <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
-                      <span className="inline-block h-1.5 w-1.5 rounded-full bg-indigo-500 flex-shrink-0" />
-                      Saved filters are personal and sync across devices, scoped to the current view: {viewMode === "team" ? "Team" : "My Tasks"}
-                    </p>
+                  <div className="pt-3 mt-3 flex items-center gap-2 text-xs text-slate-500">
+                    <div className="w-2 h-2 bg-indigo-500 rounded-full"></div>
+                    <span>Saved filters are personal and sync across devices, scoped to the current view: {viewMode === "team" ? "Team" : "My Tasks"}</span>
                   </div>
                 </>
-              )}
+              ) : null}
             </div>
 
-            <div className="border-t border-slate-200" />
+            {showSavedFiltersSection && <div className="h-px bg-gradient-to-r from-transparent via-slate-200 to-transparent" />}
           </>
         )}
 
             {/* Quick Filters - Team view only */}
-            {viewMode === "team" && (
+            {showQuickFiltersSection && (
               <>
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900 mb-3">
-                    Quick Filters
-                  </h3>
+                <div className="section-fade-in" style={{ animationDelay: '0.05s' }}>
+                  <h3 className="text-lg font-bold text-slate-900 mb-4">Quick Filters</h3>
                   <div className="flex flex-wrap gap-2">
-                    {(
-                      ["my_tasks", "unassigned", "due_this_week", "overdue", "high_priority"] as const
-                    ).map((preset) => (
-                      <button
-                        key={preset}
-                        onClick={() => filterControls.toggleQuickFilter(preset)}
-                        className={cn(
-                          "px-3 py-1.5 rounded-full text-sm font-medium transition-all cursor-pointer",
-                          filterControls.isQuickFilterActive(preset)
-                            ? "bg-indigo-600 text-white shadow-sm"
-                            : "bg-white text-slate-700 border border-slate-200 hover:border-slate-300"
-                        )}
-                      >
-                        {QUICK_FILTER_LABELS[preset]}
-                      </button>
-                    ))}
+                    {getVisibleQuickFilters.map((preset) => {
+                      const isActive = filterControls.isQuickFilterActive(preset)
+                      return (
+                        <button
+                          key={preset}
+                          onClick={() => filterControls.toggleQuickFilter(preset)}
+                          className={cn(
+                            "filter-pill px-5 py-2.5 rounded-full text-sm font-medium border-2 transition-all cursor-pointer",
+                            isActive
+                              ? "bg-indigo-600 border-indigo-600 text-white shadow-lg shadow-indigo-600/30"
+                              : "bg-white border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50"
+                          )}
+                        >
+                          {isActive && (
+                            <svg className="w-4 h-4 inline mr-1.5 mb-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                            </svg>
+                          )}
+                          {QUICK_FILTER_LABELS[preset]}
+                        </button>
+                      )
+                    })}
                   </div>
                 </div>
 
-                <div className="border-t border-slate-200" />
+                <div className="h-px bg-gradient-to-r from-transparent via-slate-200 to-transparent" />
               </>
             )}
 
@@ -375,117 +640,157 @@ export default function FilterDialog({
                   filterControls={filterControls}
                   projects={projects}
                 />
-                <div className="border-t border-slate-200" />
+                <div className="h-px bg-gradient-to-r from-transparent via-slate-200 to-transparent" />
               </>
-            ) : (
+            ) : showStatusSection ? (
               <>
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900 mb-3">
-                    Status
-                  </h3>
+                <div className="section-fade-in" style={{ animationDelay: '0.1s' }}>
+                  <h3 className="text-lg font-bold text-slate-900 mb-4">Status</h3>
                   <div className="flex flex-wrap gap-2">
-                    {allStatuses.map((status) => (
-                      <button
-                        key={status.id}
-                        onClick={() => filterControls.toggleStatus(status.id)}
-                        className={cn(
-                          "px-3 py-1.5 rounded-full text-sm font-medium transition-all cursor-pointer",
-                          filterControls.filters.statusFilter.includes(status.id)
-                            ? "bg-indigo-600 text-white shadow-sm"
-                            : "bg-white text-slate-700 border border-slate-200 hover:border-slate-300"
-                        )}
-                      >
-                        {status.label}
-                      </button>
-                    ))}
+                    {getVisibleStatuses.map((status) => {
+                      const isActive = filterControls.filters.statusFilter.includes(status.id)
+                      return (
+                        <button
+                          key={status.id}
+                          onClick={() => filterControls.toggleStatus(status.id)}
+                          className={cn(
+                            "filter-pill px-5 py-2.5 rounded-full text-sm font-medium border-2 transition-all cursor-pointer",
+                            isActive
+                              ? "bg-indigo-600 border-indigo-600 text-white shadow-lg shadow-indigo-600/30"
+                              : "bg-white border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50"
+                          )}
+                        >
+                          {isActive && (
+                            <svg className="w-4 h-4 inline mr-1.5 mb-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                            </svg>
+                          )}
+                          {status.label}
+                        </button>
+                      )
+                    })}
                   </div>
                 </div>
 
-                <div className="border-t border-slate-200" />
+                <div className="h-px bg-gradient-to-r from-transparent via-slate-200 to-transparent" />
               </>
-            )}
+            ) : null}
 
             {/* Priority */}
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900 mb-3">
-                Priority
-              </h3>
+            {showPrioritySection && (
+              <>
+            <div className="section-fade-in" style={{ animationDelay: '0.15s' }}>
+              <h3 className="text-lg font-bold text-slate-900 mb-4">Priority</h3>
               <div className="flex flex-wrap gap-2">
-                {(["standard", "priority", "urgent"] as const).map(
-                  (priority) => (
+                {getVisiblePriorities.map((priority) => {
+                  const isActive = filterControls.filters.priorityFilter.includes(priority)
+                  return (
                     <button
                       key={priority}
                       onClick={() => filterControls.togglePriority(priority)}
                       className={cn(
-                        "px-3 py-1.5 rounded-full text-sm font-medium transition-all cursor-pointer",
-                        filterControls.filters.priorityFilter.includes(priority)
-                          ? "bg-indigo-600 text-white shadow-sm"
-                          : "bg-white text-slate-700 border border-slate-200 hover:border-slate-300"
+                        "filter-pill px-5 py-2.5 rounded-full text-sm font-medium border-2 transition-all cursor-pointer",
+                        isActive
+                          ? "bg-indigo-600 border-indigo-600 text-white shadow-lg shadow-indigo-600/30"
+                          : "bg-white border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50"
                       )}
                     >
+                      {isActive && (
+                        <svg className="w-4 h-4 inline mr-1.5 mb-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                        </svg>
+                      )}
                       {PRIORITY_LABELS[priority]}
                     </button>
                   )
-                )}
+                })}
               </div>
             </div>
 
-            <div className="border-t border-slate-200" />
+            <div className="h-px bg-gradient-to-r from-transparent via-slate-200 to-transparent" />
+              </>
+            )}
 
             {/* Assignees - Team view only */}
-            {viewMode === "team" && members.length > 0 && (
+            {showAssigneesSection && (
               <>
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900 mb-3">
-                    Assignees
-                  </h3>
+                <div className="section-fade-in" style={{ animationDelay: '0.2s' }}>
+                  <h3 className="text-lg font-bold text-slate-900 mb-4">Assignees</h3>
                   <div className="flex flex-wrap gap-2">
-                    {members.map((member) => (
-                      <button
-                        key={member.userId}
-                        onClick={() =>
-                          filterControls.toggleAssignee(member.userId)
-                        }
-                        className={cn(
-                          "px-3 py-1.5 rounded-full text-sm font-medium transition-all cursor-pointer",
-                          filterControls.filters.assigneeFilter.includes(
-                            member.userId
-                          )
-                            ? "bg-indigo-600 text-white shadow-sm"
-                            : "bg-white text-slate-700 border border-slate-200 hover:border-slate-300"
-                        )}
-                      >
-                        {member.displayName || member.email}
-                      </button>
-                    ))}
+                    {getVisibleMembers.map((member) => {
+                      const isActive = filterControls.filters.assigneeFilter.includes(member.userId)
+                      const initials = getInitials(member.displayName, member.email || '')
+                      const avatarColor = getAvatarColor(member.userId)
+                      // customPhotoURL takes precedence over photoURL
+                      const photoUrl = member.customPhotoURL || member.photoURL
+
+                      return (
+                        <button
+                          key={member.userId}
+                          onClick={() => filterControls.toggleAssignee(member.userId)}
+                          className={cn(
+                            "filter-pill px-3 py-2 pr-5 rounded-full text-sm font-medium border-2 transition-all cursor-pointer inline-flex items-center gap-2",
+                            isActive
+                              ? "bg-indigo-600 border-indigo-600 text-white shadow-lg shadow-indigo-600/30"
+                              : "bg-white border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50"
+                          )}
+                        >
+                          {photoUrl ? (
+                            // Show photo if available
+                            <img
+                              src={photoUrl}
+                              alt={member.displayName || member.email}
+                              className="w-6 h-6 rounded-full object-cover"
+                            />
+                          ) : (
+                            // Show initials as fallback
+                            <div className={cn(
+                              "w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-bold text-white",
+                              isActive ? "bg-white/20" : avatarColor
+                            )}>
+                              {initials}
+                            </div>
+                          )}
+                          {isActive && (
+                            <svg className="w-4 h-4 inline" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                            </svg>
+                          )}
+                          {member.displayName || member.email}
+                        </button>
+                      )
+                    })}
                   </div>
                 </div>
 
-                <div className="border-t border-slate-200" />
+                <div className="h-px bg-gradient-to-r from-transparent via-slate-200 to-transparent" />
               </>
             )}
 
             {/* Tags */}
-            {workspaceTags.length > 0 && (
+            {showTagsSection && (
               <>
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900 mb-3">
-                    Tags
-                  </h3>
+                <div className="section-fade-in" style={{ animationDelay: '0.25s' }}>
+                  <h3 className="text-lg font-bold text-slate-900 mb-4">Tags</h3>
                   <div className="flex flex-wrap gap-2">
-                    {workspaceTags.map((tag) => {
-                      const tagColor = getTagColor(tag)
+                    {getVisibleTags.map((tag) => {
+                      const isActive = filterControls.filters.tagFilter.includes(tag)
                       return (
                         <button
                           key={tag}
                           onClick={() => filterControls.toggleTag(tag)}
                           className={cn(
-                            "inline-flex px-2 py-0.5 text-[11px] rounded-full ring-1 transition-all cursor-pointer",
-                            filterControls.filters.tagFilter.includes(tag)
-                              ? `${tagColor.bg} ${tagColor.text} ${tagColor.border} ring-2`
-                              : `${tagColor.bg} ${tagColor.text} ${tagColor.border} opacity-60 hover:opacity-100`
+                            "filter-pill px-5 py-2.5 rounded-full text-sm font-medium border-2 transition-all cursor-pointer",
+                            isActive
+                              ? "bg-indigo-600 border-indigo-600 text-white shadow-lg shadow-indigo-600/30"
+                              : "bg-white border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50"
                           )}
                         >
+                          {isActive && (
+                            <svg className="w-4 h-4 inline mr-1.5 mb-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                            </svg>
+                          )}
                           {tag}
                         </button>
                       )
@@ -493,59 +798,73 @@ export default function FilterDialog({
                   </div>
                 </div>
 
-                <div className="border-t border-slate-200" />
+                <div className="h-px bg-gradient-to-r from-transparent via-slate-200 to-transparent" />
               </>
             )}
 
             {/* Card Colors */}
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900 mb-3">
-                Card Colors
-              </h3>
-              <div className="flex gap-4">
-                {COLOR_PALETTE.map((color) => (
-                  <button
-                    key={color.id}
-                    onClick={() => filterControls.toggleColor(color.id)}
-                    className={cn(
-                      "w-10 h-10 rounded-full border-2 flex items-center justify-center transition-all",
-                      filterControls.filters.colorFilter.includes(color.id)
-                        ? "border-slate-900 ring-2 ring-offset-2 ring-slate-900"
-                        : "border-slate-200 hover:border-slate-300"
-                    )}
-                    style={{ backgroundColor: color.hex }}
-                    title={`Color ${color.id}`}
-                  >
-                    {filterControls.filters.colorFilter.includes(
-                      color.id
-                    ) && (
-                      <svg
-                        className="w-5 h-5 text-white"
-                        fill="none"
-                        stroke="currentColor"
-                        viewBox="0 0 24 24"
-                      >
-                        <path
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          strokeWidth={2}
-                          d="M5 13l4 4L19 7"
-                        />
-                      </svg>
-                    )}
-                  </button>
-                ))}
+            {showColorSection && (
+              <>
+            <div className="section-fade-in" style={{ animationDelay: '0.3s' }}>
+              <h3 className="text-lg font-bold text-slate-900 mb-4">Card Colors</h3>
+              <div className="flex gap-3">
+                {COLOR_PALETTE.map((color) => {
+                  const isActive = filterControls.filters.colorFilter.includes(color.id)
+
+                  // Define ring colors based on color ID
+                  const ringColors: Record<string, string> = {
+                    rose: 'ring-rose-500',
+                    sky: 'ring-sky-500',
+                    emerald: 'ring-emerald-500',
+                    amber: 'ring-amber-500',
+                    violet: 'ring-violet-500',
+                    orange: 'ring-orange-500'
+                  }
+
+                  return (
+                    <button
+                      key={color.id}
+                      onClick={() => filterControls.toggleColor(color.id)}
+                      className={cn(
+                        "color-filter-button w-14 h-14 rounded-full flex items-center justify-center transition-all",
+                        isActive
+                          ? `ring-4 ${ringColors[color.id] || 'ring-slate-500'} scale-110`
+                          : "hover:shadow-lg"
+                      )}
+                      style={{ backgroundColor: color.hex }}
+                      title={`Color ${color.id}`}
+                    >
+                      {isActive && (
+                        <svg
+                          className="w-6 h-6 text-white drop-shadow-lg"
+                          fill="none"
+                          stroke="currentColor"
+                          viewBox="0 0 24 24"
+                          strokeWidth={3}
+                        >
+                          <path
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            d="M5 13l4 4L19 7"
+                          />
+                        </svg>
+                      )}
+                    </button>
+                  )
+                })}
               </div>
             </div>
 
-            <div className="border-t border-slate-200" />
+            <div className="h-px bg-gradient-to-r from-transparent via-slate-200 to-transparent" />
+              </>
+            )}
 
             {/* Due Date */}
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900 mb-3">
-                Due Date
-              </h3>
-              <div className="flex flex-wrap gap-2 items-center">
+            {showDateSection && (
+              <>
+            <div className="section-fade-in" style={{ animationDelay: '0.35s' }}>
+              <h3 className="text-lg font-bold text-slate-900 mb-4">Due Date</h3>
+              <div className="flex items-center gap-3">
                 <button
                   onClick={() => {
                     if (filterControls.filters.dateFilter === "today") {
@@ -556,12 +875,17 @@ export default function FilterDialog({
                     setCustomDate("")
                   }}
                   className={cn(
-                    "px-3 py-1.5 rounded-full text-sm font-medium transition-all cursor-pointer",
+                    "filter-pill px-5 py-2.5 rounded-full text-sm font-medium border-2 transition-all cursor-pointer",
                     filterControls.filters.dateFilter === "today"
-                      ? "bg-indigo-600 text-white shadow-sm"
-                      : "bg-white text-slate-700 border border-slate-200 hover:border-slate-300"
+                      ? "bg-indigo-600 border-indigo-600 text-white shadow-lg shadow-indigo-600/30"
+                      : "bg-white border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50"
                   )}
                 >
+                  {filterControls.filters.dateFilter === "today" && (
+                    <svg className="w-4 h-4 inline mr-1.5 mb-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                    </svg>
+                  )}
                   Due Today
                 </button>
 
@@ -569,19 +893,21 @@ export default function FilterDialog({
                   type="date"
                   value={customDate}
                   onChange={(e) => handleDateInputChange(e.target.value)}
-                  className="px-3 py-1.5 text-sm border border-slate-300 rounded-2xl bg-white hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-400 transition-shadow"
+                  className="px-4 py-2.5 border-2 border-slate-200 rounded-full text-sm font-medium text-slate-700 hover:border-slate-300 focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 transition-all cursor-pointer"
                   placeholder="Choose Date"
                 />
               </div>
             </div>
 
-            <div className="border-t border-slate-200" />
+            <div className="h-px bg-gradient-to-r from-transparent via-slate-200 to-transparent" />
+              </>
+            )}
 
             {/* Task Attributes */}
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900 mb-3">
-                Task Attributes
-              </h3>
+            {showAttributesSection && (
+              <>
+            <div className="section-fade-in" style={{ animationDelay: '0.4s' }}>
+              <h3 className="text-lg font-bold text-slate-900 mb-4">Task Attributes</h3>
               <div className="flex flex-wrap gap-2">
                 <button
                   onClick={() =>
@@ -590,12 +916,17 @@ export default function FilterDialog({
                     )
                   }
                   className={cn(
-                    "px-3 py-1.5 rounded-full text-sm font-medium transition-all cursor-pointer",
+                    "filter-pill px-5 py-2.5 rounded-full text-sm font-medium border-2 transition-all cursor-pointer",
                     filterControls.filters.hasSubtasks === true
-                      ? "bg-indigo-600 text-white shadow-sm"
-                      : "bg-white text-slate-700 border border-slate-200 hover:border-slate-300"
+                      ? "bg-indigo-600 border-indigo-600 text-white shadow-lg shadow-indigo-600/30"
+                      : "bg-white border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50"
                   )}
                 >
+                  {filterControls.filters.hasSubtasks === true && (
+                    <svg className="w-4 h-4 inline mr-1.5 mb-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                    </svg>
+                  )}
                   Has Subtasks
                 </button>
                 <button
@@ -605,12 +936,17 @@ export default function FilterDialog({
                     )
                   }
                   className={cn(
-                    "px-3 py-1.5 rounded-full text-sm font-medium transition-all cursor-pointer",
+                    "filter-pill px-5 py-2.5 rounded-full text-sm font-medium border-2 transition-all cursor-pointer",
                     filterControls.filters.hasLinks === true
-                      ? "bg-indigo-600 text-white shadow-sm"
-                      : "bg-white text-slate-700 border border-slate-200 hover:border-slate-300"
+                      ? "bg-indigo-600 border-indigo-600 text-white shadow-lg shadow-indigo-600/30"
+                      : "bg-white border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50"
                   )}
                 >
+                  {filterControls.filters.hasLinks === true && (
+                    <svg className="w-4 h-4 inline mr-1.5 mb-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                    </svg>
+                  )}
                   Has Links
                 </button>
                 <button
@@ -620,34 +956,47 @@ export default function FilterDialog({
                     )
                   }
                   className={cn(
-                    "px-3 py-1.5 rounded-full text-sm font-medium transition-all cursor-pointer",
+                    "filter-pill px-5 py-2.5 rounded-full text-sm font-medium border-2 transition-all cursor-pointer",
                     filterControls.filters.hasEmails === true
-                      ? "bg-indigo-600 text-white shadow-sm"
-                      : "bg-white text-slate-700 border border-slate-200 hover:border-slate-300"
+                      ? "bg-indigo-600 border-indigo-600 text-white shadow-lg shadow-indigo-600/30"
+                      : "bg-white border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50"
                   )}
                 >
+                  {filterControls.filters.hasEmails === true && (
+                    <svg className="w-4 h-4 inline mr-1.5 mb-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                    </svg>
+                  )}
                   Has Emails
                 </button>
               </div>
             </div>
+              </>
+            )}
+          </div>
           </div>
 
-      {/* Footer */}
-      <div className="border-t border-slate-200 mt-6 pt-4 flex justify-center gap-3">
-        <button
-          onClick={handleClearAll}
-          className="px-4 py-2 text-sm font-medium text-slate-600 hover:text-slate-900 border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors"
-        >
-          Clear All Filters
-        </button>
-        <button
-          onClick={() => onOpenChange(false)}
-          className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl transition-colors active:scale-[0.98]"
-        >
-          Apply Filter
-        </button>
-      </div>
-    </Drawer>
+          {/* Fixed Footer */}
+          <div className="flex-shrink-0 bg-gradient-to-t from-white via-white to-white/95 px-8 py-4 border-t-2 border-slate-200 flex items-center justify-end gap-3">
+            <button
+              onClick={handleClearAll}
+              className="px-6 py-3 bg-white border-2 border-slate-200 hover:border-slate-300 hover:bg-slate-50 text-slate-700 font-semibold rounded-xl transition-all"
+            >
+              Clear All Filters
+            </button>
+            <button
+              onClick={() => onOpenChange(false)}
+              className="px-8 py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl transition-all shadow-lg shadow-indigo-600/30 hover:shadow-xl hover:shadow-indigo-600/40 flex items-center gap-2"
+            >
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+              </svg>
+              Apply Filter
+            </button>
+          </div>
+        </div>
+      </>
+    )}
 
     {/* Delete Confirmation Dialog */}
     {deleteConfirm && (

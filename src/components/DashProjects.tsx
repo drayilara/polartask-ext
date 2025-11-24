@@ -81,6 +81,8 @@ type DashProjectsProps = {
   highlightedTaskId: string | null
   completionStatusIds: string[]
   availableTags: string[]
+  inReadOnlyMode?: boolean
+  onTriggerReadOnlyModal?: () => void
 }
 
 export default function DashProjects({
@@ -92,7 +94,9 @@ export default function DashProjects({
   onProjectModalStateChange,
   highlightedTaskId,
   completionStatusIds,
-  availableTags
+  availableTags,
+  inReadOnlyMode,
+  onTriggerReadOnlyModal
 }: DashProjectsProps) {
   const { userDoc } = useUser()
   const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
@@ -132,6 +136,12 @@ export default function DashProjects({
   // Handler: Update column name
   const handleUpdateColumnName = async (status: TaskStatus, newName: string) => {
     if (!activeProjectId || !userDoc?.activeWorkspaceId || !userDoc?.uid) return
+
+    // Check read-only mode
+    if (inReadOnlyMode) {
+      onTriggerReadOnlyModal?.()
+      return
+    }
 
     try {
       await updateProjectStatus(
@@ -518,12 +528,22 @@ export default function DashProjects({
 
   // Task handlers
   const handleAddTask = (status: TaskStatus) => {
+    // Check read-only mode
+    if (inReadOnlyMode) {
+      onTriggerReadOnlyModal?.()
+      return
+    }
     setTaskModalStatus(status)
     setSelectedTask(null)
     setTaskModalOpen(true)
   }
 
   const handleTaskClick = (task: TaskDoc) => {
+    // Check read-only mode
+    if (inReadOnlyMode) {
+      onTriggerReadOnlyModal?.()
+      return
+    }
     setSelectedTask(task)
     setTaskModalStatus(task.status)
     setTaskModalOpen(true)
@@ -804,6 +824,12 @@ export default function DashProjects({
   }
 
   const handleToggleComplete = async (task: TaskDoc) => {
+    // Check read-only mode
+    if (inReadOnlyMode) {
+      onTriggerReadOnlyModal?.()
+      return
+    }
+
     // Dynamic toggle: move to/from completion state
     const isCurrentlyComplete = completionStatusIds.includes(task.status)
 
@@ -845,6 +871,12 @@ export default function DashProjects({
       throw new Error("Authentication required")
     }
 
+    // Check read-only mode
+    if (inReadOnlyMode) {
+      onTriggerReadOnlyModal?.()
+      return
+    }
+
     try {
       const newStatusId = await addProjectStatus(
         db,
@@ -865,6 +897,12 @@ export default function DashProjects({
   const handleDeleteColumnClick = (statusId: TaskStatus) => {
     const statusToDelete = statuses.find(s => s.id === statusId)
     if (!statusToDelete) return
+
+    // Check read-only mode
+    if (inReadOnlyMode) {
+      onTriggerReadOnlyModal?.()
+      return
+    }
 
     setColumnToDelete(statusToDelete)
     setDeleteColumnModalOpen(true)
@@ -1145,7 +1183,7 @@ export default function DashProjects({
         status={taskModalStatus}
         task={selectedTask}
         statuses={statuses}
-        availableTags={Array.from(new Set(allTasks.flatMap(t => t.tags))).sort()}
+        availableTags={availableTags}
         onClose={() => {
           setTaskModalOpen(false)
           setSelectedTask(null)
@@ -1275,6 +1313,8 @@ export default function DashProjects({
                       onStartDrag={startDrag}
                       highlightedTaskId={highlightedTaskId}
                       completionStatusIds={completionStatusIds}
+                      inReadOnlyMode={inReadOnlyMode}
+                      onTriggerReadOnlyModal={onTriggerReadOnlyModal}
                     />
                   </div>
                 )

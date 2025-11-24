@@ -3,7 +3,7 @@ import { CommentInput } from "./CommentInput"
 import { CommentItem } from "./CommentItem"
 import { useComments } from "~/hooks/useComments"
 import { MessageSquare, ChevronDown } from "lucide-react"
-import { MentionData } from "~/types/comments"
+import { type MentionData } from "~/types/comments"
 
 interface CommentsSectionProps {
   taskId: string
@@ -63,7 +63,7 @@ export function CommentsSection({
   }
 
   return (
-    <div className="mt-6 pt-6 border-t border-slate-200 dark:border-slate-700">
+    <div className="mt-6 py-6 border-t border-slate-200 dark:border-slate-700">
       {/* Section Header */}
       <div className="flex items-center gap-2 mb-4">
         <MessageSquare className="w-4 h-4 text-slate-500 dark:text-slate-400" />

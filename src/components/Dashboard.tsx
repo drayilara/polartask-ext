@@ -12,6 +12,8 @@ import SaveFilterDialog from "./SaveFilterDialog"
 import ConfirmDialog from "./ConfirmDialog"
 import ToastContainer from "./Toast"
 import ActiveFilterBadges from "./ActiveFilterBadges"
+import FreeReadOnlyModal from "./FreeReadOnlyModal"
+import { TrialBanner } from "./TrialBanner"
 import { ToastProvider } from "~/context/ToastContext"
 import { useTaskFilters } from "~/hooks/useTaskFilters"
 import { useSavedFilters } from "~/hooks/useSavedFilters"
@@ -22,15 +24,28 @@ import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
 import { useWorkspaceTags } from "~/hooks/useWorkspaceTags"
 import { useAuth } from "~/hooks/useAuth"
 import { useToast } from "~/hooks/useToast"
+import { useWorkspace } from "~/hooks/useWorkspace"
+import { useCurrentUserRole } from "~/hooks/useCurrentUserRole"
 import { track } from "~/utils/analytics"
 import { DEFAULT_STATUSES, type StatusDefinition } from "~/utils/db"
+import { canCreateProject, canAddMember } from "~/utils/planLimits"
+import { API_BASE_URL } from "~/constants/config"
 import type { SavedFilter, TaskFilterState } from "~/types/filters"
 
-export default function DashboardWrapper() {
+type DashboardWrapperProps = {
+  inReadOnlyMode?: boolean
+  onTriggerReadOnlyModal?: () => void
+}
+
+export default function DashboardWrapper({
+  inReadOnlyMode,
+  onTriggerReadOnlyModal
+}: DashboardWrapperProps = {}) {
   const [inviteModalOpen, setInviteModalOpen] = useState<boolean>(false)
   const [settingsModalOpen, setSettingsModalOpen] = useState<boolean>(false)
   const [helpModalOpen, setHelpModalOpen] = useState<boolean>(false)
   const [feedbackModalOpen, setFeedbackModalOpen] = useState<boolean>(false)
+  const [upgradeModalOpen, setUpgradeModalOpen] = useState<boolean>(false)
   const [filterDialogOpen, setFilterDialogOpen] = useState<boolean>(false)
   const [saveFilterDialogOpen, setSaveFilterDialogOpen] = useState<boolean>(false)
   const [editingFilter, setEditingFilter] = useState<SavedFilter | null>(null)
@@ -41,10 +56,12 @@ export default function DashboardWrapper() {
   const { userDoc } = useUser()
   const { hardLogOut } = useAuth()
   const { showToast } = useToast()
+  const { workspace } = useWorkspace(userDoc?.activeWorkspaceId)
   const { workspaces, createWorkspace, updateWorkspace, deleteWorkspace, switchWorkspace } = useWorkspaces(userDoc?.uid)
   const { projects, createProject, updateProject, deleteProject, setActiveProject } = useProjects(userDoc?.activeWorkspaceId)
   const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
   const workspaceTags = useWorkspaceTags(userDoc?.activeWorkspaceId)
+  const { role } = useCurrentUserRole(userDoc?.activeWorkspaceId, userDoc?.uid)
 
   // Filter controls - separate for each view to prevent spillage
   const teamFilterControls = useTaskFilters()
@@ -195,6 +212,21 @@ export default function DashboardWrapper() {
 
   const handleOpenInviteModal = () => {
     console.log("clicked open modal")
+
+    // Check read-only mode first
+    if (inReadOnlyMode) {
+      onTriggerReadOnlyModal?.()
+      return
+    }
+
+    // Check plan limits before opening invite modal
+    const planCheck = canAddMember(workspace, members.length)
+    if (!planCheck.allowed) {
+      // Show the upgrade modal
+      setUpgradeModalOpen(true)
+      return
+    }
+
     setInviteModalOpen(true)
   }
 
@@ -306,9 +338,18 @@ export default function DashboardWrapper() {
   }, [userDoc?.uid, activeWorkspaceId, setActiveProject, projects, teamFilterControls, viewMode])
 
   const handleAddProject = useCallback(() => {
+    // Check if user is admin/owner before opening modal
+    if (!isAdmin) {
+      showToast({
+        type: "error",
+        message: "Only workspace admins can create projects",
+        duration: 4000
+      })
+      return
+    }
     setProjectName("")
     setProjectModalState({ type: "create" })
-  }, [])
+  }, [isAdmin, showToast])
 
   const handleEditProject = useCallback((project: { id: string; name: string }) => {
     setProjectName(project.name)
@@ -468,6 +509,22 @@ export default function DashboardWrapper() {
       return
     }
 
+    // Check read-only mode first
+    if (inReadOnlyMode) {
+      closeProjectModal()
+      onTriggerReadOnlyModal?.()
+      return
+    }
+
+    // Check plan limits before creating project
+    const planCheck = canCreateProject(workspace, projects.length)
+    if (!planCheck.allowed) {
+      closeProjectModal()
+      // Show the upgrade modal
+      setUpgradeModalOpen(true)
+      return
+    }
+
     try {
       const newProjectId = await createProject(
         userDoc.activeWorkspaceId,
@@ -583,6 +640,16 @@ export default function DashboardWrapper() {
         <GiveFeedbackModal
           open={feedbackModalOpen}
           onClose={() => setFeedbackModalOpen(false)}
+        />
+
+        <FreeReadOnlyModal
+          open={upgradeModalOpen}
+          onClose={() => setUpgradeModalOpen(false)}
+          workspace={workspace}
+          userId={userDoc?.uid}
+          memberCount={members.length}
+          userEmail={userDoc?.email}
+          userRole={role}
         />
 
         <FilterDialog
@@ -889,10 +956,21 @@ export default function DashboardWrapper() {
           onHighlightTask={setHighlightedTaskId}
         />
 
+        {/* Trial Banner - only shown during trial period for admin/owner */}
+        {workspace && (
+          <TrialBanner
+            workspace={workspace}
+            userId={userDoc?.uid ?? null}
+            userEmail={userDoc?.email ?? null}
+            userRole={role}
+          />
+        )}
+
         <ActiveFilterBadges
           filterControls={filterControls}
           statuses={viewMode === "my-tasks" ? myTasksStatuses : activeProjectStatuses}
           onSaveFilter={handleOpenSaveFilterDialog}
+          activeFilterId={savedFiltersControl.activeFilterId}
         />
 
         {viewMode === "team" ? (
@@ -906,6 +984,8 @@ export default function DashboardWrapper() {
             highlightedTaskId={highlightedTaskId}
             completionStatusIds={teamViewCompletionStatusIds}
             availableTags={workspaceTags}
+            inReadOnlyMode={inReadOnlyMode}
+            onTriggerReadOnlyModal={onTriggerReadOnlyModal}
           />
         ) : (
           <MyTasksView
@@ -917,6 +997,8 @@ export default function DashboardWrapper() {
             highlightedTaskId={highlightedTaskId}
             statuses={myTasksStatuses}
             availableTags={workspaceTags}
+            inReadOnlyMode={inReadOnlyMode}
+            onTriggerReadOnlyModal={onTriggerReadOnlyModal}
           />
         )}
 

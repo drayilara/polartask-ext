@@ -49,6 +49,8 @@ type KanbanColumnProps = {
   onStartDrag: (e: React.PointerEvent, card: TaskDoc, status: TaskStatus, index: number) => void
   highlightedTaskId?: string | null
   completionStatusIds: string[]
+  inReadOnlyMode?: boolean
+  onTriggerReadOnlyModal?: () => void
 }
 
 export default function KanbanColumn({
@@ -73,7 +75,9 @@ export default function KanbanColumn({
   drag,
   onStartDrag,
   highlightedTaskId,
-  completionStatusIds
+  completionStatusIds,
+  inReadOnlyMode,
+  onTriggerReadOnlyModal
 }: KanbanColumnProps) {
   const isOver = drag?.over === status
   const [showTooltip, setShowTooltip] = useState(false)
@@ -268,6 +272,8 @@ export default function KanbanColumn({
                       isDragging={false}
                       highlighted={highlightedTaskId === task.id}
                       isComplete={completionStatusIds.includes(task.status)}
+                      inReadOnlyMode={inReadOnlyMode}
+                      onTriggerReadOnlyModal={onTriggerReadOnlyModal}
                     />
                   )}
                 </div>

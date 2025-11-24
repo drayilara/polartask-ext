@@ -29,6 +29,8 @@ type TaskCardProps = {
   projectName?: string
   highlighted?: boolean
   isComplete: boolean
+  inReadOnlyMode?: boolean
+  onTriggerReadOnlyModal?: () => void
 }
 
 // PolarTask Design System: 3-Level Priority System
@@ -63,7 +65,7 @@ const cardColorStyles: Record<string, string> = {
   orange: "bg-orange-50"
 }
 
-export default function TaskCard({ task, onClick, onDelete, onToggleComplete, onPointerDown, cardRef, isDragging = false, projectName, highlighted = false, isComplete }: TaskCardProps) {
+export default function TaskCard({ task, onClick, onDelete, onToggleComplete, onPointerDown, cardRef, isDragging = false, projectName, highlighted = false, isComplete, inReadOnlyMode, onTriggerReadOnlyModal }: TaskCardProps) {
   const { userDoc } = useUser()
   const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
   const { projects } = useProjects(userDoc?.activeWorkspaceId)
@@ -126,6 +128,12 @@ export default function TaskCard({ task, onClick, onDelete, onToggleComplete, on
 
   const handleMoveToProject = async (targetProjectId: string, targetProjectName: string) => {
     if (!userDoc?.activeWorkspaceId) return
+
+    // Check read-only mode
+    if (inReadOnlyMode) {
+      onTriggerReadOnlyModal?.()
+      return
+    }
 
     try {
       await moveTaskToProject(

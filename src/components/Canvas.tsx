@@ -6,10 +6,17 @@ import { useAuth } from "../hooks/useAuth"
 import { InviteFailurePanel } from "./InviteFailureScreens"
 import DashboardWrapper from "./Dashboard"
 import {useUser} from "~/hooks/useUser"
+import { useWorkspace } from "~/hooks/useWorkspace"
+import { useProjects } from "~/hooks/useProjects"
+import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
+import { useCurrentUserRole } from "~/hooks/useCurrentUserRole"
 import { initAnalytics, identifyUser, setUserProperties, track, resetAnalytics } from "~/utils/analytics"
 import { PortalProvider } from "~/context/PortalContext"
 import EmailMismatchModal from "./EmailMismatchModal"
+import TrialExpiredModal from "./TrialExpiredModal"
+import FreeReadOnlyModal from "./FreeReadOnlyModal"
 import { readPolarParamsFromLocation } from "~/utils/readPolarUrl"
+import { isTrialExpired, exceedsFreeLimits, isReadOnlyMode } from "~/utils/planLimits"
 
 type Props = { canvasRef: React.RefObject<HTMLDivElement> }
 
@@ -34,11 +41,34 @@ export default function Canvas({ canvasRef }: Props) {
   } = useAuth()
 
   const {userDoc} = useUser()
+  const { workspace } = useWorkspace(userDoc?.activeWorkspaceId)
+  const { projects } = useProjects(userDoc?.activeWorkspaceId)
+  const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
+  const { role } = useCurrentUserRole(userDoc?.activeWorkspaceId, userDoc?.uid)
 
   console.log("userDoc: ", userDoc)
 
   const failure = inviteFailures[0] || null
   const [mismatchNotice, setMismatchNotice] = useState<MismatchNotice | null>(null)
+
+  // Check if trial expired and exceeds free limits
+  const showTrialExpiredModal =
+    workspace &&
+    isTrialExpired(workspace) &&
+    exceedsFreeLimits(workspace, projects.length, members.length)
+
+  // Read-only mode for free plan with >1 members
+  const inReadOnlyMode = workspace && isReadOnlyMode(workspace, members.length)
+  const [showFreeReadOnlyModal, setShowFreeReadOnlyModal] = useState(false)
+
+  // Show read-only modal on load (when in read-only mode)
+  useEffect(() => {
+    if (inReadOnlyMode && !showTrialExpiredModal) {
+      setShowFreeReadOnlyModal(true)
+    } else {
+      setShowFreeReadOnlyModal(false)
+    }
+  }, [inReadOnlyMode, showTrialExpiredModal])
 
   // Email mismatch modal state (for invite errors)
   const [mismatchModalOpen, setMismatchModalOpen] = useState(false)
@@ -238,7 +268,31 @@ export default function Canvas({ canvasRef }: Props) {
                 expectedEmail={failure.expectedEmail ?? undefined}
               />
             ) : (
-              <DashboardWrapper />
+              <>
+                <DashboardWrapper
+                  inReadOnlyMode={inReadOnlyMode}
+                  onTriggerReadOnlyModal={() => setShowFreeReadOnlyModal(true)}
+                />
+                {showTrialExpiredModal && (
+                  <TrialExpiredModal
+                    workspace={workspace}
+                    projectCount={projects.length}
+                    memberCount={members.length}
+                    userId={userDoc?.uid}
+                  />
+                )}
+                {showFreeReadOnlyModal && !showTrialExpiredModal && (
+                  <FreeReadOnlyModal
+                    open={showFreeReadOnlyModal}
+                    onClose={() => setShowFreeReadOnlyModal(false)}
+                    workspace={workspace}
+                    userId={userDoc?.uid}
+                    memberCount={members.length}
+                    userEmail={userDoc?.email}
+                    userRole={role}
+                  />
+                )}
+              </>
             )
           ) : (
             <div className="flex flex-col items-center justify-center w-full h-full">

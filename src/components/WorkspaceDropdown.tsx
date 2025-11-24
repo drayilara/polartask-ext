@@ -94,10 +94,10 @@ export default function WorkspaceDropdown({
                   {workspace.name}
                 </button>
 
-                {/* Edit & Delete icons - visible on hover */}
-                <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-[var(--motion-d1)]">
-                  {/* Only show edit to admins/owners */}
-                  {isAdminOrOwner && (
+                {/* Edit & Delete icons - visible on hover (admins/owners only) */}
+                {isAdminOrOwner && (
+                  <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-[var(--motion-d1)]">
+                    {/* Edit workspace */}
                     <button
                       onClick={(e) => {
                         e.stopPropagation()
@@ -109,34 +109,34 @@ export default function WorkspaceDropdown({
                     >
                       <Pencil className="w-4 h-4" />
                     </button>
-                  )}
 
-                  {/* Show delete to everyone, frontend handles disabling */}
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      if (!hasOnlyOneWorkspace) {
-                        onDeleteWorkspace(workspace)
+                    {/* Delete workspace */}
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        if (!hasOnlyOneWorkspace) {
+                          onDeleteWorkspace(workspace)
+                        }
+                      }}
+                      disabled={hasOnlyOneWorkspace}
+                      className={cn(
+                        "p-1 rounded-md focus:outline-none focus:ring-2 focus:ring-rose-400",
+                        "active:scale-95 transition-all duration-[var(--motion-d1)]",
+                        hasOnlyOneWorkspace
+                          ? "text-slate-300 cursor-not-allowed"
+                          : "text-rose-400 hover:text-rose-600 hover:bg-rose-50"
+                      )}
+                      aria-label={`Delete ${workspace.name}`}
+                      title={
+                        hasOnlyOneWorkspace
+                          ? "Cannot delete your only workspace"
+                          : "Delete workspace"
                       }
-                    }}
-                    disabled={hasOnlyOneWorkspace}
-                    className={cn(
-                      "p-1 rounded-md focus:outline-none focus:ring-2 focus:ring-rose-400",
-                      "active:scale-95 transition-all duration-[var(--motion-d1)]",
-                      hasOnlyOneWorkspace
-                        ? "text-slate-300 cursor-not-allowed"
-                        : "text-rose-400 hover:text-rose-600 hover:bg-rose-50"
-                    )}
-                    aria-label={`Delete ${workspace.name}`}
-                    title={
-                      hasOnlyOneWorkspace
-                        ? "Cannot delete your only workspace"
-                        : "Delete workspace"
-                    }
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
               </div>
             </DropdownMenuItem>
           )

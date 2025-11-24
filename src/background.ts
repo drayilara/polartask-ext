@@ -268,6 +268,34 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       })()
       return true
 
+    case "SYNC_SUBSCRIPTION_QUANTITY":
+      console.log("[BG] SYNC_SUBSCRIPTION_QUANTITY message received:", msg.payload)
+
+      ;(async () => {
+        try {
+          const response = await fetch(`${API_BASE_URL}/api/billing/sync-subscription-quantity`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(msg.payload)
+          })
+
+          const data = await response.json()
+
+          if (!response.ok) {
+            console.error("[BG] API error:", data)
+            sendResponse({ ok: false, error: data?.error || 'Failed to sync subscription quantity' })
+            return
+          }
+
+          console.log("[BG] Subscription quantity synced successfully:", data)
+          sendResponse(data)
+        } catch (e: any) {
+          console.error("[BG] SYNC_SUBSCRIPTION_QUANTITY failed:", e?.message || e)
+          sendResponse({ ok: false, error: e?.message || "Failed to sync subscription quantity" })
+        }
+      })()
+      return true
+
     default:
       return false
   }

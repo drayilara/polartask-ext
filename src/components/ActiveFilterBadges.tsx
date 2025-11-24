@@ -18,6 +18,7 @@ type ActiveFilterBadgesProps = {
   filterControls: UseTaskFiltersReturn
   statuses?: StatusDefinition[]
   onSaveFilter?: () => void
+  activeFilterId?: string | null
 }
 
 const quickFilterLabels: Record<QuickFilterPreset, string> = {
@@ -46,7 +47,7 @@ const colorClasses: Record<string, string> = {
   orange: "bg-orange-200"
 }
 
-export default function ActiveFilterBadges({ filterControls, statuses = [], onSaveFilter }: ActiveFilterBadgesProps) {
+export default function ActiveFilterBadges({ filterControls, statuses = [], onSaveFilter, activeFilterId }: ActiveFilterBadgesProps) {
   const { userDoc } = useUser()
   const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
   const { projects } = useProjects(userDoc?.activeWorkspaceId)
@@ -240,8 +241,8 @@ export default function ActiveFilterBadges({ filterControls, statuses = [], onSa
 
         {/* Action Buttons */}
         <div className="ml-auto flex items-center gap-3">
-          {/* Save Filter Button */}
-          {onSaveFilter && (
+          {/* Save Filter Button - only show when not matching a saved filter */}
+          {onSaveFilter && !activeFilterId && (
             <button
               onClick={onSaveFilter}
               className="rounded-2xl bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white shadow hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-400 active:scale-[0.98] transition-transform whitespace-nowrap"

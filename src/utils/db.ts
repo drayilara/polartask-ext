@@ -177,11 +177,17 @@ export async function createWorkspace(
 
   const batch = writeBatch(db)
 
-  // Create workspace
+  // Create workspace with billing fields
+  const trialEndsAt = new Date()
+  trialEndsAt.setDate(trialEndsAt.getDate() + 7) // 7 days from now
+
   batch.set(wsRef, {
     id: workspaceId,
     name,
     ownerUid: userId,
+    plan: "trial",
+    trialEndsAt: trialEndsAt.toISOString(),
+    stripe: null,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp()
   })
@@ -1480,6 +1486,20 @@ export async function claimInviteForContext(
   batch.delete(inviteSnap.ref)
   await batch.commit()
 
+  // Sync Stripe subscription quantity via background script
+  console.log('[claimInvite] Member added, syncing Stripe subscription quantity for workspace:', wsId)
+
+  chrome.runtime.sendMessage(
+    { type: "SYNC_SUBSCRIPTION_QUANTITY", payload: { workspaceId: wsId } },
+    (response) => {
+      if (response?.ok !== false) {
+        console.log('[claimInvite] ✅ Successfully synced subscription quantity:', response)
+      } else {
+        console.error('[claimInvite] ❌ Failed to sync subscription quantity:', response?.error)
+      }
+    }
+  )
+
   return { ok: true, workspaceId: wsId }
 }
 
@@ -1853,6 +1873,20 @@ export async function removeMemberFromWorkspace(
   }
 
   await batch.commit()
+
+  // Sync Stripe subscription quantity via background script
+  console.log('[removeMember] Member removed, syncing Stripe subscription quantity for workspace:', workspaceId)
+
+  chrome.runtime.sendMessage(
+    { type: "SYNC_SUBSCRIPTION_QUANTITY", payload: { workspaceId } },
+    (response) => {
+      if (response?.ok !== false) {
+        console.log('[removeMember] ✅ Successfully synced subscription quantity:', response)
+      } else {
+        console.error('[removeMember] ❌ Failed to sync subscription quantity:', response?.error)
+      }
+    }
+  )
 }
 
 export async function updateMemberRole(

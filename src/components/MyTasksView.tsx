@@ -88,6 +88,8 @@ type MyTasksViewProps = {
   highlightedTaskId: string | null
   statuses: StatusDefinition[]
   availableTags: string[]
+  inReadOnlyMode?: boolean
+  onTriggerReadOnlyModal?: () => void
 }
 
 export default function MyTasksView({
@@ -95,7 +97,9 @@ export default function MyTasksView({
   onTaskCountsChange,
   highlightedTaskId,
   statuses,
-  availableTags
+  availableTags,
+  inReadOnlyMode,
+  onTriggerReadOnlyModal
 }: MyTasksViewProps) {
   const { userDoc } = useUser()
   const { showToast } = useToast()
@@ -253,12 +257,22 @@ export default function MyTasksView({
   )
 
   const handleOpenTaskModal = () => {
+    // Check read-only mode
+    if (inReadOnlyMode) {
+      onTriggerReadOnlyModal?.()
+      return
+    }
     setSelectedTask(null)
     setTaskModalStatus("not_started")
     setTaskModalOpen(true)
   }
 
   const handleTaskClick = (task: TaskDoc) => {
+    // Check read-only mode
+    if (inReadOnlyMode) {
+      onTriggerReadOnlyModal?.()
+      return
+    }
     setSelectedTask(task)
     setTaskModalStatus(task.status)
     setTaskModalOpen(true)
@@ -539,6 +553,12 @@ export default function MyTasksView({
       return
     }
 
+    // Check read-only mode
+    if (inReadOnlyMode) {
+      onTriggerReadOnlyModal?.()
+      return
+    }
+
     // Get project's statuses to determine completion states
     const project = projects.find(p => p.id === task.projectId)
     const projectStatuses = project?.statuses ?? DEFAULT_STATUSES
@@ -741,6 +761,8 @@ export default function MyTasksView({
                       projectName={getProjectName(task.projectId)}
                       highlighted={highlightedTaskId === task.id}
                       isComplete={isTaskComplete(task)}
+                      inReadOnlyMode={inReadOnlyMode}
+                      onTriggerReadOnlyModal={onTriggerReadOnlyModal}
                     />
                   </li>
                 ))}
