@@ -8,7 +8,7 @@ export type WorkspaceDoc = {
   name?: string
   ownerId?: string
   memberIds?: string[]
-  plan?: "trial" | "plus" | "free"
+  plan?: "trial" | "plus" | "expired"
   trialEndsAt?: string
   stripe?: {
     customerId?: string
@@ -29,7 +29,7 @@ export type UseWorkspaceReturn = {
 }
 
 /**
- * Check if trial has expired and trigger automatic downgrade
+ * Check if trial has expired and trigger marking as expired
  * Fire-and-forget call - Firestore listener will pick up changes
  */
 async function checkTrialStatus(workspaceId: string) {

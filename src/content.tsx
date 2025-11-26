@@ -17,13 +17,13 @@ import { ToastProvider } from "~/context/ToastContext"
 import ToastContainer from "~/components/Toast"
 import { ErrorBoundary } from "~/components/ErrorBoundary"
 import EmailCaptureDrawer from "~/components/EmailCaptureDrawer"
-import FreeReadOnlyModal from "~/components/FreeReadOnlyModal"
+import ExpiredTrialModal from "~/components/ExpiredTrialModal"
 import type { EmailData } from "~/utils/gmailParser"
 import { useUser } from "~/hooks/useUser"
 import { useWorkspace } from "~/hooks/useWorkspace"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
 import { useCurrentUserRole } from "~/hooks/useCurrentUserRole"
-import { isReadOnlyMode } from "~/utils/planLimits"
+import { isExpiredTrial } from "~/utils/planLimits"
 
 export const getStyle = () => {
   const style = document.createElement("style")
@@ -65,18 +65,18 @@ export default function Main() {
   const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
   const { role } = useCurrentUserRole(userDoc?.activeWorkspaceId, userDoc?.uid)
 
-  // Check if user is in read-only mode
-  const inReadOnlyMode = workspace && isReadOnlyMode(workspace, members.length)
+  // Check if user is in expired/read-only mode
+  const inExpiredState = workspace && isExpiredTrial(workspace)
 
   const handleCaptureEmail = useCallback((emailData: EmailData) => {
-    // Check if in read-only mode before opening drawer
-    if (inReadOnlyMode) {
+    // Check if in expired/read-only mode before opening drawer
+    if (inExpiredState) {
       setShowReadOnlyModal(true)
       return
     }
     setCapturedEmail(emailData)
     setCaptureModalOpen(true)
-  }, [inReadOnlyMode])
+  }, [inExpiredState])
 
   const handleCloseModal = useCallback(() => {
     setCaptureModalOpen(false)
@@ -101,12 +101,11 @@ export default function Main() {
             open={captureModalOpen}
             onClose={handleCloseModal}
           />
-          <FreeReadOnlyModal
+          <ExpiredTrialModal
             open={showReadOnlyModal}
             onClose={() => setShowReadOnlyModal(false)}
             workspace={workspace}
             userId={userDoc?.uid}
-            memberCount={members.length}
             userEmail={userDoc?.email}
             userRole={role}
           />

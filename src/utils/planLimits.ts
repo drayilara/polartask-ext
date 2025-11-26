@@ -1,17 +1,13 @@
 import type { WorkspaceDoc } from "~/hooks/useWorkspace"
 
-// Free plan limits
-// Note: Projects are now unlimited on all plans
-// Members > 1 on free plan triggers read-only mode instead of hard blocking
-export const FREE_PLAN_LIMITS = {
-  MAX_MEMBERS: 1 // Used only for read-only mode detection, not hard blocking
-}
-
 /**
- * Check if the workspace trial has expired
+ * Check if the workspace trial has expired (client-side check)
+ * Returns true if plan is 'trial' and trialEndsAt has passed
  */
 export function isTrialExpired(workspace: WorkspaceDoc | null): boolean {
-  if (!workspace || workspace.plan !== "trial") return false
+  if (!workspace) return false
+  if (workspace.plan === "expired") return true
+  if (workspace.plan !== "trial") return false
   if (!workspace.trialEndsAt) return false
 
   const now = new Date()
@@ -20,44 +16,25 @@ export function isTrialExpired(workspace: WorkspaceDoc | null): boolean {
 }
 
 /**
- * Check if workspace is on free plan (or expired trial treated as free)
+ * Check if workspace is in expired/read-only state
+ * This is the main function to check if workspace should be blocked
  */
-export function isFreePlan(workspace: WorkspaceDoc | null): boolean {
+export function isExpiredTrial(workspace: WorkspaceDoc | null): boolean {
   if (!workspace) return false
-  return workspace.plan === "free" || isTrialExpired(workspace)
-}
-
-/**
- * Check if workspace exceeds free plan limits
- * Note: Only checks members now, projects are unlimited
- */
-export function exceedsFreeLimits(
-  workspace: WorkspaceDoc | null,
-  projectCount: number,
-  memberCount: number
-): boolean {
-  if (!workspace) return false
-
-  return memberCount > FREE_PLAN_LIMITS.MAX_MEMBERS
-}
-
-/**
- * Check if workspace is in read-only mode
- * Free plan with >1 members = read-only for all users
- */
-export function isReadOnlyMode(
-  workspace: WorkspaceDoc | null,
-  memberCount: number
-): boolean {
-  if (!workspace) return false
-
-  return workspace.plan === "free" && memberCount > 1
+  // Explicit expired state from backend
+  if (workspace.plan === "expired") return true
+  // Client-side check for trial expiration
+  if (workspace.plan === "trial" && workspace.trialEndsAt) {
+    const now = new Date()
+    const trialEnd = new Date(workspace.trialEndsAt)
+    return now > trialEnd
+  }
+  return false
 }
 
 /**
  * Check if user can create a new project
- * Note: All plans now allow unlimited projects
- * Read-only mode is checked separately via isReadOnlyMode()
+ * Expired trials cannot create projects (read-only mode)
  */
 export function canCreateProject(
   workspace: WorkspaceDoc | null,
@@ -67,13 +44,21 @@ export function canCreateProject(
     return { allowed: false, reason: "No workspace found" }
   }
 
-  // All plans allow unlimited projects
+  // Expired trials are in read-only mode
+  if (isExpiredTrial(workspace)) {
+    return {
+      allowed: false,
+      reason: "Your trial has expired. Upgrade to Plus to create projects."
+    }
+  }
+
+  // All active plans allow unlimited projects
   return { allowed: true }
 }
 
 /**
  * Check if user can add/invite a new member
- * Free plan members > 1 requires upgrade (triggers read-only mode)
+ * Expired trials cannot add members
  */
 export function canAddMember(
   workspace: WorkspaceDoc | null,
@@ -88,20 +73,16 @@ export function canAddMember(
     return { allowed: true }
   }
 
-  // Trial can add unlimited (but check if trial expired)
+  // Active trial can add unlimited members
   if (workspace.plan === "trial" && !isTrialExpired(workspace)) {
     return { allowed: true }
   }
 
-  // Free plan or expired trial: adding members beyond 1 requires upgrade
-  if (currentMemberCount >= FREE_PLAN_LIMITS.MAX_MEMBERS) {
-    return {
-      allowed: false,
-      reason: "Upgrade to Plus to add team members."
-    }
+  // Expired trials cannot add members
+  return {
+    allowed: false,
+    reason: "Your trial has expired. Upgrade to Plus to add team members."
   }
-
-  return { allowed: true }
 }
 
 /**
@@ -129,8 +110,8 @@ export function getPlanDisplayName(plan: string | undefined): string {
       return "Trial"
     case "plus":
       return "Plus"
-    case "free":
-      return "Free"
+    case "expired":
+      return "Expired"
     default:
       return "Unknown"
   }

@@ -1,6 +1,5 @@
 // @ts-nocheck
 import { API_BASE_URL } from "~/constants/config"
-import { FREE_PLAN_LIMITS } from "~/utils/planLimits"
 import type { WorkspaceDoc } from "~/hooks/useWorkspace"
 
 type TrialExpiredModalProps = {
@@ -8,23 +7,29 @@ type TrialExpiredModalProps = {
   projectCount: number
   memberCount: number
   userId?: string | null
+  userEmail?: string | null
+  onClose?: () => void
 }
 
 export default function TrialExpiredModal({
   workspace,
   projectCount,
   memberCount,
-  userId
+  userId,
+  userEmail,
+  onClose
 }: TrialExpiredModalProps) {
   const handleUpgrade = () => {
-    const upgradeUrl = `${API_BASE_URL}/billing/upgrade?workspaceId=${workspace.id}${userId ? `&userId=${userId}` : ""}`
+    const upgradeUrl = userEmail
+      ? `${API_BASE_URL}/billing/upgrade?workspaceId=${workspace.id}&userId=${userId}&email=${encodeURIComponent(userEmail)}`
+      : `${API_BASE_URL}/billing/upgrade?workspaceId=${workspace.id}${userId ? `&userId=${userId}` : ""}`
     window.open(upgradeUrl, "_blank", "noopener,noreferrer")
   }
 
-  const handleViewWorkspace = () => {
-    // Navigate to settings (this will be handled by parent component)
-    const event = new CustomEvent("polartask:open-settings", { detail: { tab: "workspace" } })
-    window.dispatchEvent(event)
+  const handleContinueReadOnly = () => {
+    if (onClose) {
+      onClose()
+    }
   }
 
   return (
@@ -59,9 +64,8 @@ export default function TrialExpiredModal({
             <div className="flex-1 min-w-0">
               <h3 className="text-lg font-semibold text-slate-900">Your trial has ended</h3>
               <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-                Your 7-day trial has expired. To continue using PolarTask with{" "}
-                <strong>{projectCount} projects</strong> and{" "}
-                <strong>{memberCount} team members</strong>, please upgrade to the Plus plan.
+                Your 7-day trial has expired. Upgrade to Plus to continue creating and editing tasks
+                with your <strong>{memberCount} team members</strong>.
               </p>
             </div>
           </div>
@@ -69,56 +73,54 @@ export default function TrialExpiredModal({
 
         {/* Content */}
         <div className="px-6 pb-6">
-          {/* Options */}
-          <div className="space-y-3">
-            {/* Option 1: Upgrade */}
-            <div className="rounded-xl border-2 border-indigo-200 bg-indigo-50 p-4">
-              <div className="flex items-start gap-3">
-                <svg
-                  className="w-5 h-5 text-indigo-600 flex-shrink-0 mt-0.5"
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                  strokeWidth={2}>
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M5 13l4 4L19 7"
-                  />
-                </svg>
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-semibold text-indigo-900">
-                    Upgrade to Plus (Recommended)
-                  </p>
-                  <p className="mt-1 text-xs text-indigo-700">
-                    $9 per member/month • Unlimited projects • Unlimited team members
-                  </p>
-                </div>
+          {/* Read-only notice */}
+          <div className="mb-4 p-4 bg-amber-50 border border-amber-200 rounded-xl">
+            <div className="flex items-start gap-3">
+              <svg
+                className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+                strokeWidth={2}>
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
+                />
+              </svg>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-medium text-amber-800">
+                  Your workspace is now in read-only mode
+                </p>
+                <p className="mt-1 text-xs text-amber-700">
+                  You can view existing tasks but cannot create or edit anything until you upgrade.
+                </p>
               </div>
             </div>
+          </div>
 
-            {/* Option 2: Downgrade */}
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-              <div className="flex items-start gap-3">
-                <svg
-                  className="w-5 h-5 text-slate-400 flex-shrink-0 mt-0.5"
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                  strokeWidth={2}>
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-                  />
-                </svg>
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium text-slate-700">Use free plan</p>
-                  <p className="mt-1 text-xs text-slate-600">
-                    Reduce to {FREE_PLAN_LIMITS.MAX_PROJECTS} project and{" "}
-                    {FREE_PLAN_LIMITS.MAX_MEMBERS} member to continue on the free plan
-                  </p>
-                </div>
+          {/* Upgrade option */}
+          <div className="rounded-xl border-2 border-indigo-200 bg-indigo-50 p-4">
+            <div className="flex items-start gap-3">
+              <svg
+                className="w-5 h-5 text-indigo-600 flex-shrink-0 mt-0.5"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+                strokeWidth={2}>
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M5 13l4 4L19 7"
+                />
+              </svg>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-semibold text-indigo-900">
+                  Upgrade to Plus
+                </p>
+                <p className="mt-1 text-xs text-indigo-700">
+                  $9 per member/month • Unlimited projects • Unlimited team members • Full access
+                </p>
               </div>
             </div>
           </div>
@@ -126,13 +128,13 @@ export default function TrialExpiredModal({
           {/* Action buttons */}
           <div className="mt-6 flex flex-col-reverse sm:flex-row gap-3">
             <button
-              onClick={handleViewWorkspace}
+              onClick={handleContinueReadOnly}
               className="flex-1 px-4 py-2.5 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-50 transition-all active:scale-[0.98]"
               style={{
                 transitionDuration: "var(--motion-d2)",
                 transitionTimingFunction: "var(--ease-standard)"
               }}>
-              Manage Workspace
+              Continue in Read-Only Mode
             </button>
             <button
               onClick={handleUpgrade}

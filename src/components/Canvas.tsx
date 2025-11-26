@@ -14,9 +14,9 @@ import { initAnalytics, identifyUser, setUserProperties, track, resetAnalytics }
 import { PortalProvider } from "~/context/PortalContext"
 import EmailMismatchModal from "./EmailMismatchModal"
 import TrialExpiredModal from "./TrialExpiredModal"
-import FreeReadOnlyModal from "./FreeReadOnlyModal"
+import ExpiredTrialModal from "./ExpiredTrialModal"
 import { readPolarParamsFromLocation } from "~/utils/readPolarUrl"
-import { isTrialExpired, exceedsFreeLimits, isReadOnlyMode } from "~/utils/planLimits"
+import { isExpiredTrial } from "~/utils/planLimits"
 
 type Props = { canvasRef: React.RefObject<HTMLDivElement> }
 
@@ -51,24 +51,18 @@ export default function Canvas({ canvasRef }: Props) {
   const failure = inviteFailures[0] || null
   const [mismatchNotice, setMismatchNotice] = useState<MismatchNotice | null>(null)
 
-  // Check if trial expired and exceeds free limits
-  const showTrialExpiredModal =
-    workspace &&
-    isTrialExpired(workspace) &&
-    exceedsFreeLimits(workspace, projects.length, members.length)
+  // Check if trial/subscription expired (read-only mode)
+  const inExpiredState = workspace && isExpiredTrial(workspace)
+  const [showExpiredTrialModal, setShowExpiredTrialModal] = useState(false)
+  const [hasShownExpiredModal, setHasShownExpiredModal] = useState(false)
 
-  // Read-only mode for free plan with >1 members
-  const inReadOnlyMode = workspace && isReadOnlyMode(workspace, members.length)
-  const [showFreeReadOnlyModal, setShowFreeReadOnlyModal] = useState(false)
-
-  // Show read-only modal on load (when in read-only mode)
+  // Show expired trial modal on load (only once per session)
   useEffect(() => {
-    if (inReadOnlyMode && !showTrialExpiredModal) {
-      setShowFreeReadOnlyModal(true)
-    } else {
-      setShowFreeReadOnlyModal(false)
+    if (inExpiredState && !hasShownExpiredModal) {
+      setShowExpiredTrialModal(true)
+      setHasShownExpiredModal(true)
     }
-  }, [inReadOnlyMode, showTrialExpiredModal])
+  }, [inExpiredState, hasShownExpiredModal])
 
   // Email mismatch modal state (for invite errors)
   const [mismatchModalOpen, setMismatchModalOpen] = useState(false)
@@ -270,24 +264,15 @@ export default function Canvas({ canvasRef }: Props) {
             ) : (
               <>
                 <DashboardWrapper
-                  inReadOnlyMode={inReadOnlyMode}
-                  onTriggerReadOnlyModal={() => setShowFreeReadOnlyModal(true)}
+                  inReadOnlyMode={inExpiredState}
+                  onTriggerReadOnlyModal={() => setShowExpiredTrialModal(true)}
                 />
-                {showTrialExpiredModal && (
-                  <TrialExpiredModal
-                    workspace={workspace}
-                    projectCount={projects.length}
-                    memberCount={members.length}
-                    userId={userDoc?.uid}
-                  />
-                )}
-                {showFreeReadOnlyModal && !showTrialExpiredModal && (
-                  <FreeReadOnlyModal
-                    open={showFreeReadOnlyModal}
-                    onClose={() => setShowFreeReadOnlyModal(false)}
+                {showExpiredTrialModal && inExpiredState && (
+                  <ExpiredTrialModal
+                    open={showExpiredTrialModal}
+                    onClose={() => setShowExpiredTrialModal(false)}
                     workspace={workspace}
                     userId={userDoc?.uid}
-                    memberCount={members.length}
                     userEmail={userDoc?.email}
                     userRole={role}
                   />

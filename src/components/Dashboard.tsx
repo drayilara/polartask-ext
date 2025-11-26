@@ -12,7 +12,7 @@ import SaveFilterDialog from "./SaveFilterDialog"
 import ConfirmDialog from "./ConfirmDialog"
 import ToastContainer from "./Toast"
 import ActiveFilterBadges from "./ActiveFilterBadges"
-import FreeReadOnlyModal from "./FreeReadOnlyModal"
+import ExpiredTrialModal from "./ExpiredTrialModal"
 import { TrialBanner } from "./TrialBanner"
 import { ToastProvider } from "~/context/ToastContext"
 import { useTaskFilters } from "~/hooks/useTaskFilters"
@@ -642,12 +642,11 @@ export default function DashboardWrapper({
           onClose={() => setFeedbackModalOpen(false)}
         />
 
-        <FreeReadOnlyModal
+        <ExpiredTrialModal
           open={upgradeModalOpen}
           onClose={() => setUpgradeModalOpen(false)}
           workspace={workspace}
           userId={userDoc?.uid}
-          memberCount={members.length}
           userEmail={userDoc?.email}
           userRole={role}
         />
