@@ -14,6 +14,7 @@ import ToastContainer from "./Toast"
 import ActiveFilterBadges from "./ActiveFilterBadges"
 import ExpiredTrialModal from "./ExpiredTrialModal"
 import { TrialBanner } from "./TrialBanner"
+import CreateTaskDrawer from "./CreateTaskDrawer"
 import { ToastProvider } from "~/context/ToastContext"
 import { useTaskFilters } from "~/hooks/useTaskFilters"
 import { useSavedFilters } from "~/hooks/useSavedFilters"
@@ -27,7 +28,8 @@ import { useToast } from "~/hooks/useToast"
 import { useWorkspace } from "~/hooks/useWorkspace"
 import { useCurrentUserRole } from "~/hooks/useCurrentUserRole"
 import { track } from "~/utils/analytics"
-import { DEFAULT_STATUSES, type StatusDefinition } from "~/utils/db"
+import { DEFAULT_STATUSES, type StatusDefinition, type TaskDoc, getTaskById, updateTask } from "~/utils/db"
+import { db } from "~/utils/firebase"
 import { canCreateProject, canAddMember } from "~/utils/planLimits"
 import { API_BASE_URL } from "~/constants/config"
 import type { SavedFilter, TaskFilterState } from "~/types/filters"
@@ -51,6 +53,11 @@ export default function DashboardWrapper({
   const [editingFilter, setEditingFilter] = useState<SavedFilter | null>(null)
   const [viewMode, setViewMode] = useState<"team" | "my-tasks">("team")
   const [highlightedTaskId, setHighlightedTaskId] = useState<string | null>(null)
+
+  // Notification task drawer state (opens task without context switching)
+  const [notificationTask, setNotificationTask] = useState<TaskDoc | null>(null)
+  const [notificationTaskDrawerOpen, setNotificationTaskDrawerOpen] = useState(false)
+  const [notificationTaskLoading, setNotificationTaskLoading] = useState(false)
 
   // User and workspaces
   const { userDoc } = useUser()
@@ -299,6 +306,62 @@ export default function DashboardWrapper({
       activeWorkspaceId
     )
   }
+
+  // Open task from notification (no context switching - just opens drawer)
+  const handleOpenTaskFromNotification = useCallback(async (taskId: string, projectId: string) => {
+    if (!userDoc?.activeWorkspaceId) {
+      showToast({ type: "error", message: "No active workspace" })
+      return
+    }
+
+    setNotificationTaskLoading(true)
+
+    try {
+      const task = await getTaskById(db, userDoc.activeWorkspaceId, projectId, taskId)
+
+      if (task) {
+        setNotificationTask(task)
+        setNotificationTaskDrawerOpen(true)
+      } else {
+        showToast({ type: "error", message: "Task not found or was deleted" })
+      }
+    } catch (error) {
+      console.error("Failed to fetch task from notification:", error)
+      showToast({ type: "error", message: "Failed to open task" })
+    } finally {
+      setNotificationTaskLoading(false)
+    }
+  }, [userDoc?.activeWorkspaceId, showToast])
+
+  // Handle task update from notification drawer
+  const handleNotificationTaskUpdate = useCallback(async (taskId: string, data: any) => {
+    if (!notificationTask || !userDoc?.activeWorkspaceId) return
+
+    try {
+      await updateTask(
+        db,
+        notificationTask.workspaceId,
+        notificationTask.projectId,
+        taskId,
+        data
+      )
+
+      // Close drawer after successful update
+      setNotificationTaskDrawerOpen(false)
+      setNotificationTask(null)
+
+      showToast({ type: "success", message: "Task updated" })
+    } catch (error) {
+      console.error("Failed to update task from notification:", error)
+      showToast({ type: "error", message: "Failed to update task" })
+    }
+  }, [notificationTask, userDoc?.activeWorkspaceId, showToast])
+
+  // Close notification task drawer
+  const handleCloseNotificationDrawer = useCallback(() => {
+    setNotificationTaskDrawerOpen(false)
+    setNotificationTask(null)
+  }, [])
 
   const handleProjectChange = useCallback(async (projectId: string) => {
     if (!userDoc?.uid || !activeWorkspaceId) return
@@ -680,6 +743,17 @@ export default function DashboardWrapper({
           userDoc={userDoc}
         />
 
+        {/* Notification Task Drawer - Opens task from notification without context switching */}
+        <CreateTaskDrawer
+          open={notificationTaskDrawerOpen}
+          status={notificationTask?.status || "not_started"}
+          task={notificationTask}
+          availableTags={workspaceTags}
+          onClose={handleCloseNotificationDrawer}
+          onCreate={async () => {}} // No-op for notification drawer (edit only)
+          onUpdate={handleNotificationTaskUpdate}
+        />
+
         {/* Create/Edit Workspace Modal */}
         {(workspaceModalState.type === "create" || workspaceModalState.type === "edit") && (
           <div
@@ -952,7 +1026,7 @@ export default function DashboardWrapper({
           projects={projects}
           userDoc={userDoc}
           isAdmin={isAdmin}
-          onHighlightTask={setHighlightedTaskId}
+          onOpenTaskFromNotification={handleOpenTaskFromNotification}
         />
 
         {/* Trial Banner - only shown during trial period for admin/owner */}

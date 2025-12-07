@@ -4,10 +4,15 @@ import { Disclosure } from "@headlessui/react"
 import Modal from "./Modal"
 import { useUser } from "~/hooks/useUser"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
+import { useTimezone } from "~/hooks/useTimezone"
+import { useTaskReminders, useNewTaskReminders, createPendingReminders } from "~/hooks/useTaskReminders"
 import type { TaskStatus, TaskPriority, SubtaskDoc, LinkDoc, MailAttachmentDoc, TaskDoc, StatusDefinition } from "~/utils/db"
 import { DEFAULT_STATUSES } from "~/utils/db"
+import { db } from "~/utils/firebase"
 import { getTagColor } from "~/utils/tagColors"
 import { CommentsSection } from "./CommentsSection"
+import { ReminderPicker } from "./ReminderPicker"
+import { ReminderList } from "./ReminderList"
 // Tag registry sync now happens automatically in db.ts task CRUD operations
 
 /* ---------- Keyframe Animations ---------- */
@@ -70,6 +75,7 @@ type TaskFormData = {
   endTime: string | null
   assignees: string[]
   tags: string[]
+  pendingReminders?: Array<{ fireAt: Date }> // Reminders to create after task is created
 }
 
 type CreateTaskModalProps = {
@@ -78,6 +84,7 @@ type CreateTaskModalProps = {
   task?: TaskDoc | null // Optional task for edit mode
   projects?: Array<{ id: string; name: string }> // Optional projects list (for My Tasks view)
   defaultProjectId?: string | null // Pre-selected project
+  projectName?: string // Direct project name (used when projects array not available)
   statuses?: StatusDefinition[] // Optional status definitions (dynamic system)
   availableTags?: string[] // Available tags for autocomplete
   onClose: () => void
@@ -91,6 +98,7 @@ export default function CreateTaskModal({
   task,
   projects,
   defaultProjectId,
+  projectName: directProjectName,
   statuses = DEFAULT_STATUSES, // Default to standard 3 statuses
   availableTags = [],
   onClose,
@@ -99,10 +107,59 @@ export default function CreateTaskModal({
 }: CreateTaskModalProps) {
   const { userDoc } = useUser()
   const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
+  const timezone = useTimezone(userDoc?.uid, userDoc?.activeWorkspaceId)
 
   // Store the task ID in state when editing
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null)
   const isEditMode = !!editingTaskId
+
+  // Project selection for My Tasks view (when creating new task)
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null)
+
+  // Get project name for the current task (needed for reminders)
+  // Priority: 1) Direct projectName prop, 2) Look up from projects array by task or selected, 3) Fallback
+  const currentProjectName = useMemo(() => {
+    // If direct project name is provided, use it
+    if (directProjectName) {
+      return directProjectName
+    }
+    // Try to look up from projects array (for editing existing task)
+    if (task?.projectId && projects) {
+      const project = projects.find(p => p.id === task.projectId)
+      if (project?.name) return project.name
+    }
+    // Try to look up from projects array (for creating new task with selected project)
+    if (selectedProjectId && projects) {
+      const project = projects.find(p => p.id === selectedProjectId)
+      if (project?.name) return project.name
+    }
+    return "Unknown Project"
+  }, [directProjectName, task?.projectId, selectedProjectId, projects])
+
+  // Reminders - use different hooks for edit vs create mode
+  const {
+    reminders: existingReminders,
+    isLoading: remindersLoading,
+    addReminder: addExistingReminder,
+    removeReminder: removeExistingReminder,
+    maxRemindersReached: existingMaxReached,
+  } = useTaskReminders({
+    taskId: editingTaskId,
+    userId: userDoc?.uid || null,
+    workspaceId: userDoc?.activeWorkspaceId || null,
+    projectId: task?.projectId || null,
+    taskTitle: title || task?.title || "",
+    projectName: currentProjectName,
+  })
+
+  // For new tasks, store reminders locally until task is created
+  const {
+    pendingReminders,
+    addPendingReminder,
+    removePendingReminder,
+    clearPendingReminders,
+    maxRemindersReached: pendingMaxReached,
+  } = useNewTaskReminders()
 
   // Helper to get display name for user
   const getUserDisplayName = (member: any) => {
@@ -151,9 +208,6 @@ export default function CreateTaskModal({
 
   // Assignees state
   const [assignees, setAssignees] = useState<string[]>([])
-
-  // Project state (for My Tasks view)
-  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null)
 
   // Links state
   const [links, setLinks] = useState<LinkDoc[]>([])
@@ -469,7 +523,10 @@ export default function CreateTaskModal({
           endTime: endTime || null,
           assignees,
           tags,
-          projectId: selectedProjectId || undefined
+          projectId: selectedProjectId || undefined,
+          pendingReminders: pendingReminders.length > 0
+            ? pendingReminders.map((r) => ({ fireAt: r.fireAt }))
+            : undefined
         })
       }
       // Reset form
@@ -491,6 +548,7 @@ export default function CreateTaskModal({
       setLinkTitle("")
       setLinkUrl("")
       setSelectedProjectId(null)
+      clearPendingReminders()
       onClose()
     } catch (error) {
       console.error(isEditMode ? "Failed to update task:" : "Failed to create task:", error)
@@ -520,6 +578,7 @@ export default function CreateTaskModal({
       setLinkUrl("")
       setSelectedProjectId(null)
       setCopiedLinkId(null)
+      clearPendingReminders()
       onClose()
     }
   }
@@ -1061,10 +1120,128 @@ export default function CreateTaskModal({
                       />
                     </div>
                   </div>
+                  {/* Reminder info - shown when end date is set */}
+                  {endDate && (
+                    <div className="mt-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                      <div className="flex items-start gap-2">
+                        <svg className="w-4 h-4 text-slate-500 mt-0.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.6}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
+                        </svg>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-xs text-slate-600">
+                            <span className="font-medium">Reminders:</span> Email reminders will be sent at 8 AM on the day before, the day of, and the day after this due date.
+                          </p>
+                          <p className="text-xs text-slate-500 mt-1">
+                            Sent in your local time ({timezone}).{' '}
+                            <span className="text-indigo-600">Change in Settings → Account.</span>
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </Disclosure.Panel>
                   </>
             )}
           </Disclosure>
+            </section>
+
+            {/* Reminders Section */}
+            <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+              <Disclosure>
+                {({ open }) => {
+                  const reminderCount = isEditMode ? existingReminders.length : pendingReminders.length
+                  return (
+                    <>
+                      <Disclosure.Button className="flex justify-between items-center w-full px-3 py-2 text-left hover:bg-slate-50 rounded-xl transition-colors duration-d1">
+                        <span className="text-sm font-medium text-slate-700 flex items-center gap-2">
+                          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              strokeWidth={2}
+                              d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"
+                            />
+                          </svg>
+                          Reminders
+                          {reminderCount > 0 && (
+                            <span className="text-xs text-indigo-600 font-normal">
+                              ({reminderCount})
+                            </span>
+                          )}
+                        </span>
+                        <svg
+                          className={`w-5 h-5 text-slate-500 transition-transform duration-d1 ${open ? "rotate-180" : ""}`}
+                          fill="none"
+                          stroke="currentColor"
+                          viewBox="0 0 24 24"
+                        >
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                        </svg>
+                      </Disclosure.Button>
+                      <Disclosure.Panel className="mt-2 space-y-3 px-1">
+                        {/* Show existing reminders (edit mode) or pending reminders (create mode) */}
+                        {isEditMode ? (
+                          <>
+                            <ReminderList
+                              reminders={existingReminders}
+                              onDeleteReminder={removeExistingReminder}
+                              timezone={timezone}
+                              isLoading={remindersLoading}
+                            />
+                            <ReminderPicker
+                              timezone={timezone}
+                              onAddReminder={addExistingReminder}
+                              disabled={isSubmitting}
+                              maxRemindersReached={existingMaxReached}
+                            />
+                          </>
+                        ) : (
+                          <>
+                            {/* Pending reminders for new task */}
+                            {pendingReminders.length > 0 && (
+                              <div className="space-y-2 mb-3">
+                                <p className="text-xs font-medium text-slate-600">Scheduled reminders:</p>
+                                {pendingReminders.map((pending) => (
+                                  <div
+                                    key={pending.id}
+                                    className="flex items-center justify-between px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                                  >
+                                    <span className="text-sm text-slate-700">
+                                      🔔 {pending.fireAt.toLocaleString("en-US", {
+                                        timeZone: timezone,
+                                        month: "short",
+                                        day: "numeric",
+                                        hour: "numeric",
+                                        minute: "2-digit",
+                                        hour12: true,
+                                      })}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => removePendingReminder(pending.id)}
+                                      className="text-slate-400 hover:text-rose-500 transition-colors"
+                                    >
+                                      ×
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            <ReminderPicker
+                              timezone={timezone}
+                              onAddReminder={async (fireAt) => {
+                                addPendingReminder(fireAt)
+                              }}
+                              disabled={isSubmitting}
+                              maxRemindersReached={pendingMaxReached}
+                            />
+                          </>
+                        )}
+                      </Disclosure.Panel>
+                    </>
+                  )
+                }}
+              </Disclosure>
             </section>
 
             {/* Assignees Section */}
@@ -1427,6 +1604,7 @@ export default function CreateTaskModal({
         </div>
       </div>
     </Modal>
+    </>
   )
 }
 

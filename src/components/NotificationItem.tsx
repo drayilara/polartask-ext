@@ -1,4 +1,4 @@
-import { Trash2, CheckCircle2, Circle, MessageSquare, AtSign, Edit3 } from "lucide-react"
+import { Trash2, CheckCircle2, Circle, MessageSquare, AtSign, Edit3, Clock, Bell } from "lucide-react"
 import { formatDistanceToNow } from "date-fns"
 import type { NotificationDoc } from "~/types/notifications"
 import { motion } from "~/utils/designTokens"
@@ -24,6 +24,43 @@ function formatFieldName(field: string): string {
   }
 
   return fieldMap[field] || field.replace(/([A-Z])/g, ' $1').toLowerCase().trim()
+}
+
+// Helper function to check if notification is a due-date type
+function isDueDateNotification(type: string): boolean {
+  return type === "task_due_soon" || type === "task_due_today" || type === "task_overdue"
+}
+
+// Helper function to get due-date notification styling
+function getDueDateStyles(type: string): { badge: string; badgeText: string; rowBg: string; label: string; message: string } | null {
+  switch (type) {
+    case "task_overdue":
+      return {
+        badge: "bg-rose-50 text-rose-600",
+        badgeText: "PAST DUE",
+        rowBg: "bg-rose-50/40",
+        label: "Reminder",
+        message: "is past due"
+      }
+    case "task_due_today":
+      return {
+        badge: "bg-indigo-50 text-indigo-600",
+        badgeText: "DUE TODAY",
+        rowBg: "bg-indigo-50/40",
+        label: "Reminder",
+        message: "is due today"
+      }
+    case "task_due_soon":
+      return {
+        badge: "bg-amber-50 text-amber-600",
+        badgeText: "DUE SOON",
+        rowBg: "bg-amber-50/40",
+        label: "Reminder",
+        message: "is due tomorrow"
+      }
+    default:
+      return null
+  }
 }
 
 export function NotificationItem({
@@ -115,17 +152,35 @@ export function NotificationItem({
           </>
         )
       case "task_due_soon":
+      case "task_due_today":
+      case "task_overdue": {
+        const styles = getDueDateStyles(notification.type)
+        if (!styles) return notification.taskTitle || "New notification"
         return (
           <>
+            <span className="block text-[10px] uppercase tracking-wide text-slate-500 mb-0.5">
+              {styles.label}
+            </span>
             <span className="font-medium text-slate-900">{notification.taskTitle}</span>
-            {" is due soon"}
+            {` ${styles.message} `}
+            <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase ${styles.badge}`}>
+              <Clock className="w-3 h-3" />
+              {styles.badgeText}
+            </span>
           </>
         )
-      case "task_overdue":
+      }
+      case "task_reminder":
         return (
           <>
+            <span className="block text-[10px] uppercase tracking-wide text-slate-500 mb-0.5">
+              Reminder
+            </span>
+            <Bell className="inline w-3.5 h-3.5 text-indigo-600 mr-1 -mt-0.5" />
             <span className="font-medium text-slate-900">{notification.taskTitle}</span>
-            {" is overdue"}
+            {notification.projectName && (
+              <span className="text-slate-500"> in {notification.projectName}</span>
+            )}
           </>
         )
       case "task_comment_added":
@@ -200,11 +255,22 @@ export function NotificationItem({
     onDelete(notification.id)
   }
 
+  // Get row background based on notification type
+  const getRowBackground = () => {
+    const dueDateStyles = getDueDateStyles(notification.type)
+    if (dueDateStyles) {
+      return dueDateStyles.rowBg
+    }
+    // Custom reminder notifications get a subtle indigo tint
+    if (notification.type === "task_reminder") {
+      return 'bg-indigo-50/40'
+    }
+    return !notification.read ? 'bg-indigo-50/30' : ''
+  }
+
   return (
     <div
-      className={`group relative px-4 py-3 hover:bg-slate-50 cursor-pointer transition-colors ${
-        !notification.read ? 'bg-indigo-50/30' : ''
-      }`}
+      className={`group relative px-4 py-3 hover:bg-slate-50 cursor-pointer transition-colors ${getRowBackground()}`}
       style={{ transition: `background-color ${motion.duration.d1} ${motion.easing.standard}` }}
       onClick={handleClick}
     >

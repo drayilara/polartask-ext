@@ -1,7 +1,7 @@
 {
   "name": "PolarTask",
   "displayName": "PolarTask",
-  "version": "1.1.6",
+  "version": "1.1.7",
   "description": "Shared inbox, project management, and collaboration for small teams.",
   "author": "Sodiq Ayilara <sodiq@polartask.cc>",
   "scripts": {

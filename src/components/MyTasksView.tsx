@@ -6,11 +6,16 @@ import { useProjects } from "~/hooks/useProjects"
 import { useTasks } from "~/hooks/useTasks"
 import { useToast } from "~/hooks/useToast"
 import { useCurrentUserRole } from "~/hooks/useCurrentUserRole"
+import { useUserReminders } from "~/hooks/useUserReminders"
+import { useTimezone } from "~/hooks/useTimezone"
 import type { UseTaskFiltersReturn } from "~/hooks/useTaskFilters"
 import TaskCard from "./TaskCard"
 import CreateTaskDrawer from "./CreateTaskDrawer"
 import ConfirmDialog from "./ConfirmDialog"
+import CompletionToast from "./CompletionToast"
+import { MyRemindersAccordion } from "./MyRemindersAccordion"
 import type { TaskDoc, TaskStatus } from "~/utils/db"
+import type { Reminder } from "~/types/reminders"
 import {
   sendAssignmentNotifications,
   sendTaskCompletionNotifications,
@@ -106,6 +111,13 @@ export default function MyTasksView({
   const { role: currentUserRole } = useCurrentUserRole(userDoc?.activeWorkspaceId, userDoc?.uid)
   const isAdmin = currentUserRole === "owner" || currentUserRole === "admin"
 
+  // Reminders hook and timezone
+  const { reminders, isLoading: remindersLoading, removeReminder } = useUserReminders(
+    userDoc?.activeWorkspaceId,
+    userDoc?.uid
+  )
+  const userTimezone = useTimezone(userDoc?.uid, userDoc?.activeWorkspaceId)
+
   const { tasksByDate, loading, error } = useMyTasks(
     userDoc?.activeWorkspaceId,
     userDoc?.uid
@@ -120,6 +132,7 @@ export default function MyTasksView({
   const [selectedTask, setSelectedTask] = useState<TaskDoc | null>(null)
   const [deleteModalOpen, setDeleteModalOpen] = useState(false)
   const [taskToDelete, setTaskToDelete] = useState<TaskDoc | null>(null)
+  const [completionToast, setCompletionToast] = useState<{ taskTitle: string; remindersDeleted: number } | null>(null)
 
   // We need useTasks hook for update/delete operations only
   // Create operations call createTaskDb directly with projectId from the form
@@ -247,6 +260,13 @@ export default function MyTasksView({
   useEffect(() => {
     onTaskCountsChange({ total: allTasks.length, filtered: filteredTaskCount })
   }, [allTasks.length, filteredTaskCount, onTaskCountsChange])
+
+  // Auto-dismiss completion toast
+  useEffect(() => {
+    if (!completionToast) return
+    const t = setTimeout(() => setCompletionToast(null), 3200)
+    return () => clearTimeout(t)
+  }, [completionToast])
 
   // Memoize defaultProjectId to prevent unstable reference causing infinite loop
   const defaultProjectId = useMemo(
@@ -396,7 +416,8 @@ export default function MyTasksView({
     }
 
     const oldAssignees = selectedTask.assignees || []
-    const isCompletingTask = data.status === "done" && selectedTask.status !== "done"
+    const projectCompletionIds = getProjectCompletionStatusIds(selectedTask.projectId)
+    const isCompletingTask = data.status && projectCompletionIds.includes(data.status) && !projectCompletionIds.includes(selectedTask.status)
 
     await updateTask(taskId, data)
 
@@ -476,7 +497,7 @@ export default function MyTasksView({
     // Handle task update notifications
     const taskChanges = detectTaskChanges(selectedTask, data)
     const hasNonCompletionChanges = taskChanges.some((change) =>
-      change.field !== "status" || data.status !== "done"
+      change.field !== "status" || !isCompletingTask
     )
     const hasNonAssigneeChanges = taskChanges.some((change) => change.field !== "assignees")
 
@@ -581,7 +602,7 @@ export default function MyTasksView({
     const isCompletingTask = !isCurrentlyComplete && projectCompletionIds.includes(newStatus)
 
     try {
-      await updateTaskDb(db, task.workspaceId, task.projectId, task.id, {
+      const { remindersDeleted } = await updateTaskDb(db, task.workspaceId, task.projectId, task.id, {
         status: newStatus
       })
 
@@ -605,6 +626,14 @@ export default function MyTasksView({
           timeToCompleteMs,
           fromView: 'myTasks'
         })
+
+        // Show toast if reminders were deleted
+        if (remindersDeleted > 0) {
+          setCompletionToast({
+            taskTitle: task.title,
+            remindersDeleted
+          })
+        }
 
         const userName = userDoc.displayName || userDoc.email || "Someone"
 
@@ -634,6 +663,48 @@ export default function MyTasksView({
     const project = projects.find(p => p.id === projectId)
     return project?.name
   }
+
+  // Handle reminder click - find the task and open it in the drawer
+  const handleReminderClick = useCallback((reminder: Reminder) => {
+    // Check read-only mode
+    if (inReadOnlyMode) {
+      onTriggerReadOnlyModal?.()
+      return
+    }
+
+    // Find the task in all tasks
+    const task = allTasks.find(t => t.id === reminder.taskId)
+    if (task) {
+      setSelectedTask(task)
+      setTaskModalStatus(task.status)
+      setTaskModalOpen(true)
+    } else {
+      showToast({
+        type: "error",
+        message: "Task not found. It may have been deleted.",
+        duration: 3000
+      })
+    }
+  }, [allTasks, inReadOnlyMode, onTriggerReadOnlyModal, showToast])
+
+  // Handle reminder delete
+  const handleDeleteReminder = useCallback(async (reminderId: string) => {
+    try {
+      await removeReminder(reminderId)
+      showToast({
+        type: "success",
+        message: "Reminder deleted",
+        duration: 2000
+      })
+    } catch (error) {
+      console.error("Failed to delete reminder:", error)
+      showToast({
+        type: "error",
+        message: "Failed to delete reminder",
+        duration: 3000
+      })
+    }
+  }, [removeReminder, showToast])
 
   // Compute summary stats
   const summaryStats = useMemo(() => {
@@ -810,10 +881,30 @@ export default function MyTasksView({
               </li>
             </ul>
           </section>
+
+          {/* My Reminders Accordion - only show if reminders exist */}
+          {(reminders.length > 0 || remindersLoading) && (
+            <MyRemindersAccordion
+              reminders={reminders}
+              isLoading={remindersLoading}
+              onDeleteReminder={handleDeleteReminder}
+              onReminderClick={handleReminderClick}
+              timezone={userTimezone}
+            />
+          )}
           </div>
           </aside>
         </div>
       </div>
+
+      {/* Completion toast - shown when reminders are cleared on task completion */}
+      {completionToast && (
+        <CompletionToast
+          taskTitle={completionToast.taskTitle}
+          onUndo={() => setCompletionToast(null)}
+          remindersDeleted={completionToast.remindersDeleted}
+        />
+      )}
 
       {/* Animation styles */}
       <style>{`

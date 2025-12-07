@@ -24,6 +24,7 @@ import {
 } from "firebase/firestore"
 import { db } from "./firebase"
 import { CommentDoc, MentionData } from "~/types/comments"
+import type { Reminder, CreateReminderData } from "~/types/reminders"
 
 // -----------------
 // Types
@@ -204,18 +205,22 @@ export async function createWorkspace(
     updatedAt: serverTimestamp()
   })
 
-  // Create member in workspace subcollection
+  // Auto-detect timezone for member
+  const detectedTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone
+
+  // Create member in workspace subcollection (NO timezone - stored in flat membership only)
   batch.set(doc(db, `workspaces/${workspaceId}/members/${userId}`), {
     userId,
     role: "owner",
     joinedAt: serverTimestamp()
   })
 
-  // Create flat membership record
+  // Create flat membership record (timezone ONLY stored here - single source of truth)
   batch.set(doc(db, "memberships", `${workspaceId}_${userId}`), {
     workspaceId,
     userId,
     role: "owner",
+    timezone: detectedTimezone,
     joinedAt: serverTimestamp()
   })
 
@@ -384,6 +389,15 @@ export async function deleteWorkspace(
     // Delete the workspace document
     transaction.delete(workspaceRef)
   })
+
+  // Clean up reminders for all deleted tasks (non-blocking)
+  if (allTasksToDelete.length > 0) {
+    allTasksToDelete.forEach((taskDoc) => {
+      deleteTaskReminders(db, taskDoc.id).catch((err) => {
+        console.error("[deleteWorkspace] Failed to delete task reminders:", err)
+      })
+    })
+  }
 }
 
 export async function ensurePrimaryWorkspace(db: Firestore, user: User): Promise<string> {
@@ -426,18 +440,22 @@ export async function ensurePrimaryWorkspace(db: Firestore, user: User): Promise
       updatedAt: serverTimestamp()
     })
 
-    // Create member in workspace subcollection
+    // Auto-detect timezone
+    const detectedTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone
+
+    // Create member in workspace subcollection (NO timezone - stored in flat membership only)
     transaction.set(doc(db, `workspaces/${workspaceId}/members/${user.uid}`), {
       userId: user.uid,
       role: "owner",
       joinedAt: serverTimestamp()
     })
 
-    // Create flat membership record
+    // Create flat membership record (timezone ONLY stored here - single source of truth)
     transaction.set(doc(db, "memberships", `${workspaceId}_${user.uid}`), {
       workspaceId,
       userId: user.uid,
       role: "owner",
+      timezone: detectedTimezone,
       joinedAt: serverTimestamp()
     })
 
@@ -820,6 +838,32 @@ export async function toggleStatusCompletion(
     },
     { merge: true }
   )
+
+  // Update completedAt for all tasks in this column
+  // This ensures existing tasks get their completedAt synced when column completion state changes
+  const tasksRef = collection(db, `workspaces/${workspaceId}/projects/${projectId}/tasks`)
+  const tasksQuery = query(tasksRef, where('status', '==', statusId))
+  const tasksSnap = await getDocs(tasksQuery)
+
+  if (tasksSnap.docs.length > 0) {
+    const batch = writeBatch(db)
+    tasksSnap.docs.forEach(taskDoc => {
+      batch.update(taskDoc.ref, {
+        completedAt: newCompletionState ? serverTimestamp() : null,
+        updatedAt: serverTimestamp()
+      })
+    })
+    await batch.commit()
+
+    // Clean up reminders for all tasks in this column when marked as completion state
+    if (newCompletionState) {
+      tasksSnap.docs.forEach(taskDoc => {
+        deleteTaskReminders(db, taskDoc.id).catch((err) => {
+          console.error("[toggleStatusCompletion] Failed to delete task reminders:", err)
+        })
+      })
+    }
+  }
 }
 
 /**
@@ -902,6 +946,15 @@ export async function deleteProjectStatus(
       updatedAt: serverTimestamp()
     })
   })
+
+  // Clean up reminders for deleted tasks (non-blocking)
+  if (deleteAllTasks && tasksSnapshot.docs.length > 0) {
+    tasksSnapshot.docs.forEach((taskDoc) => {
+      deleteTaskReminders(db, taskDoc.id).catch((err) => {
+        console.error("[deleteProjectStatus] Failed to delete task reminders:", err)
+      })
+    })
+  }
 }
 
 /**
@@ -1041,6 +1094,15 @@ export async function deleteProject(
       })
     }
   })
+
+  // Clean up reminders for all deleted tasks (non-blocking)
+  if (tasksSnapshot.docs.length > 0) {
+    tasksSnapshot.docs.forEach((taskDoc) => {
+      deleteTaskReminders(db, taskDoc.id).catch((err) => {
+        console.error("[deleteProject] Failed to delete task reminders:", err)
+      })
+    })
+  }
 }
 
 // -----------------
@@ -1111,6 +1173,14 @@ export async function createTask(
     return order > max ? order : max
   }, -1)
 
+  // Check if target status is a completion state
+  const projectRef = doc(db, `workspaces/${workspaceId}/projects/${projectId}`)
+  const projectSnap = await getDoc(projectRef)
+  const projectData = projectSnap.data()
+  const statuses = projectData?.statuses || DEFAULT_STATUSES
+  const targetStatus = statuses.find((s: StatusDefinition) => s.id === status)
+  const isCompletionState = targetStatus?.isCompletionState || false
+
   const taskRef = doc(tasksRef)
   const taskId = taskRef.id
 
@@ -1137,8 +1207,9 @@ export async function createTask(
     createdBy: userId,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
-    completedAt: null,
+    completedAt: isCompletionState ? serverTimestamp() : null,
     lastDueSoonNotificationAt: null,
+    lastDayOfNotificationAt: null,
     lastOverdueNotificationAt: null,
     isArchived: false,
     ...(capturedBy && { capturedBy }),
@@ -1155,7 +1226,7 @@ export async function updateTask(
   projectId: string,
   taskId: string,
   updates: Partial<Omit<TaskDoc, "id" | "projectId" | "workspaceId" | "createdBy" | "createdAt">>
-): Promise<void> {
+): Promise<{ remindersDeleted: number }> {
   const taskRef = doc(
     db,
     `workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}`
@@ -1198,14 +1269,75 @@ export async function updateTask(
     }
   }
 
+  // Reset due date reminder timestamps when endDate changes
+  // This ensures the new due date gets fresh reminders
+  const finalUpdates: any = { ...updates }
+  if (updates.endDate !== undefined) {
+    finalUpdates.lastDueSoonNotificationAt = null
+    finalUpdates.lastDayOfNotificationAt = null
+    finalUpdates.lastOverdueNotificationAt = null
+  }
+
+  // Handle completedAt when status changes
+  // This ensures completedAt is synced for checkbox toggles and any status update
+  let isMovingToCompletionState = false
+  if (updates.status !== undefined) {
+    const projectRef = doc(db, `workspaces/${workspaceId}/projects/${projectId}`)
+    const projectSnap = await getDoc(projectRef)
+    if (projectSnap.exists()) {
+      const projectData = projectSnap.data()
+      const statuses = projectData.statuses || DEFAULT_STATUSES
+      const targetStatus = statuses.find((s: StatusDefinition) => s.id === updates.status)
+
+      if (targetStatus) {
+        isMovingToCompletionState = targetStatus.isCompletionState
+        finalUpdates.completedAt = isMovingToCompletionState
+          ? serverTimestamp()
+          : null
+      }
+    }
+  }
+
   await setDoc(
     taskRef,
     {
-      ...updates,
+      ...finalUpdates,
       updatedAt: serverTimestamp()
     },
     { merge: true }
   )
+
+  // Sync task title to reminders when title changes (non-blocking)
+  if (updates.title) {
+    updateTaskRemindersTitle(db, taskId, updates.title).catch((err) => {
+      console.error("[updateTask] Failed to sync reminder titles:", err)
+    })
+  }
+
+  // Clean up reminders when task is archived or completed
+  // Count them first so we can show user feedback
+  let remindersDeleted = 0
+  if (updates.isArchived === true || isMovingToCompletionState) {
+    try {
+      // Count pending reminders before deleting
+      const remindersQuery = query(
+        collection(db, "reminders"),
+        where("taskId", "==", taskId),
+        where("status", "==", "pending")
+      )
+      const remindersSnap = await getDocs(remindersQuery)
+      remindersDeleted = remindersSnap.docs.length
+
+      // Delete all reminders for this task (including non-pending for cleanup)
+      if (remindersDeleted > 0) {
+        await deleteTaskReminders(db, taskId)
+      }
+    } catch (err) {
+      console.error("[updateTask] Failed to delete task reminders:", err)
+    }
+  }
+
+  return { remindersDeleted }
 }
 
 export async function deleteTask(
@@ -1219,6 +1351,37 @@ export async function deleteTask(
     `workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}`
   )
   await writeBatch(db).delete(taskRef).commit()
+
+  // Clean up all reminders for this task (non-blocking)
+  deleteTaskReminders(db, taskId).catch((err) => {
+    console.error("[deleteTask] Failed to delete task reminders:", err)
+  })
+}
+
+/**
+ * Fetch a single task by ID
+ * Used for opening tasks from notifications without context switching
+ */
+export async function getTaskById(
+  db: Firestore,
+  workspaceId: string,
+  projectId: string,
+  taskId: string
+): Promise<TaskDoc | null> {
+  const taskRef = doc(
+    db,
+    `workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}`
+  )
+  const taskSnap = await getDoc(taskRef)
+
+  if (!taskSnap.exists()) {
+    return null
+  }
+
+  return {
+    id: taskSnap.id,
+    ...taskSnap.data()
+  } as TaskDoc
 }
 
 export async function moveTask(
@@ -1227,22 +1390,24 @@ export async function moveTask(
   projectId: string,
   taskId: string,
   newStatus: TaskStatus,
-  newOrder: number
-): Promise<void> {
+  newOrder: number,
+  isCompletionState: boolean
+): Promise<{ remindersDeleted: number }> {
   const updates: any = {
     status: newStatus,
     order: newOrder,
     updatedAt: serverTimestamp()
   }
 
-  // Set completedAt when moving to done
-  if (newStatus === "done") {
+  // Set completedAt based on whether target column is a completion state
+  // Note: updateTask will handle reminder deletion when isCompletionState is true
+  if (isCompletionState) {
     updates.completedAt = serverTimestamp()
   } else {
     updates.completedAt = null
   }
 
-  await updateTask(db, workspaceId, projectId, taskId, updates)
+  return await updateTask(db, workspaceId, projectId, taskId, updates)
 }
 
 /**
@@ -1460,17 +1625,23 @@ export async function claimInviteForContext(
     }
   }
 
+  // Auto-detect timezone for new member
+  const detectedTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone
+
   const batch = writeBatch(db)
+  // Workspace member subcollection (NO timezone - stored in flat membership only)
   batch.set(doc(db, `workspaces/${wsId}/members/${user.uid}`), {
     userId: user.uid,
     role,
     activeProjectId: targetProjectId, // Workspace-scoped active project
     joinedAt: serverTimestamp()
   })
+  // Flat membership (timezone ONLY stored here - single source of truth)
   batch.set(flatRef, {
     workspaceId: wsId,
     userId: user.uid,
     role,
+    timezone: detectedTimezone,
     joinedAt: serverTimestamp()
   })
   batch.set(
@@ -2091,4 +2262,183 @@ export async function deleteSavedFilter(
 ): Promise<void> {
   const savedFilterRef = doc(db, `users/${userId}/savedFilters/${filterId}`)
   await deleteDoc(savedFilterRef)
+}
+
+// -----------------
+// Reminders
+// -----------------
+
+/**
+ * Create a reminder for a task
+ * Reminders are stored in a top-level collection for efficient cron queries
+ */
+export async function createReminder(
+  db: Firestore,
+  data: CreateReminderData
+): Promise<string> {
+  // Validate fireAt is in the future
+  if (data.fireAt <= new Date()) {
+    throw new Error("Reminder time must be in the future")
+  }
+
+  // Check max reminders per user per task (prevent spam)
+  const existingRemindersQuery = query(
+    collection(db, "reminders"),
+    where("taskId", "==", data.taskId),
+    where("userId", "==", data.userId),
+    where("status", "==", "pending")
+  )
+  const existingSnapshot = await getDocs(existingRemindersQuery)
+
+  if (existingSnapshot.docs.length >= 5) {
+    throw new Error("Maximum of 5 reminders per task reached")
+  }
+
+  const reminderRef = doc(collection(db, "reminders"))
+
+  await setDoc(reminderRef, {
+    id: reminderRef.id,
+    userId: data.userId,
+    workspaceId: data.workspaceId,
+    taskId: data.taskId,
+    projectId: data.projectId,
+    taskTitle: data.taskTitle,
+    projectName: data.projectName,
+    fireAt: Timestamp.fromDate(data.fireAt),
+    status: "pending",
+    createdAt: serverTimestamp(),
+    createdBy: data.createdBy
+  })
+
+  return reminderRef.id
+}
+
+/**
+ * Delete a reminder (hard delete to prevent DB clogging)
+ */
+export async function deleteReminder(
+  db: Firestore,
+  reminderId: string
+): Promise<void> {
+  await deleteDoc(doc(db, "reminders", reminderId))
+}
+
+/**
+ * Delete all reminders for a specific task (used when task is deleted)
+ */
+export async function deleteTaskReminders(
+  db: Firestore,
+  taskId: string
+): Promise<void> {
+  const remindersQuery = query(
+    collection(db, "reminders"),
+    where("taskId", "==", taskId)
+  )
+  const snapshot = await getDocs(remindersQuery)
+
+  if (snapshot.empty) return
+
+  const batch = writeBatch(db)
+  snapshot.docs.forEach((doc) => {
+    batch.delete(doc.ref)
+  })
+  await batch.commit()
+}
+
+/**
+ * Delete all pending reminders for a user on a specific task
+ * Used when task is completed or archived
+ */
+export async function deleteUserTaskReminders(
+  db: Firestore,
+  taskId: string,
+  userId: string
+): Promise<void> {
+  const remindersQuery = query(
+    collection(db, "reminders"),
+    where("taskId", "==", taskId),
+    where("userId", "==", userId),
+    where("status", "==", "pending")
+  )
+  const snapshot = await getDocs(remindersQuery)
+
+  if (snapshot.empty) return
+
+  const batch = writeBatch(db)
+  snapshot.docs.forEach((doc) => {
+    batch.delete(doc.ref)
+  })
+  await batch.commit()
+}
+
+/**
+ * Get all reminders for a task (for displaying in task detail)
+ * Returns only pending reminders for the specified user
+ */
+export async function getTaskRemindersForUser(
+  db: Firestore,
+  taskId: string,
+  userId: string
+): Promise<Reminder[]> {
+  const remindersQuery = query(
+    collection(db, "reminders"),
+    where("taskId", "==", taskId),
+    where("userId", "==", userId),
+    where("status", "==", "pending"),
+    orderBy("fireAt", "asc")
+  )
+  const snapshot = await getDocs(remindersQuery)
+
+  return snapshot.docs.map((doc) => ({
+    id: doc.id,
+    ...doc.data()
+  })) as Reminder[]
+}
+
+/**
+ * Get all pending reminders for a user across all tasks
+ * Used for "My Reminders" view
+ */
+export async function getUserReminders(
+  db: Firestore,
+  userId: string,
+  workspaceId: string
+): Promise<Reminder[]> {
+  const remindersQuery = query(
+    collection(db, "reminders"),
+    where("userId", "==", userId),
+    where("workspaceId", "==", workspaceId),
+    where("status", "==", "pending"),
+    orderBy("fireAt", "asc")
+  )
+  const snapshot = await getDocs(remindersQuery)
+
+  return snapshot.docs.map((doc) => ({
+    id: doc.id,
+    ...doc.data()
+  })) as Reminder[]
+}
+
+/**
+ * Sync task title to all reminders when task title changes
+ * Called automatically by updateTask() when title field is modified
+ */
+export async function updateTaskRemindersTitle(
+  db: Firestore,
+  taskId: string,
+  newTitle: string
+): Promise<void> {
+  const remindersQuery = query(
+    collection(db, "reminders"),
+    where("taskId", "==", taskId)
+  )
+  const snapshot = await getDocs(remindersQuery)
+
+  if (snapshot.empty) return
+
+  const batch = writeBatch(db)
+  snapshot.docs.forEach((reminderDoc) => {
+    batch.update(reminderDoc.ref, { taskTitle: newTitle })
+  })
+  await batch.commit()
 }

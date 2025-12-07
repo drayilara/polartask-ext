@@ -1,10 +1,25 @@
 import { useState, useMemo, useRef, useEffect } from "react"
-import { doc, setDoc, serverTimestamp } from "firebase/firestore"
+import { doc, setDoc, serverTimestamp, collection, query, where, getDocs, writeBatch, getDoc } from "firebase/firestore"
 import { db } from "~/utils/firebase"
 import { useUser } from "~/hooks/useUser"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
 import { useImageUpload } from "~/hooks/useImageUpload"
 import { useToast } from "~/hooks/useToast"
+
+// Get all IANA timezones
+const getAllTimezones = (): string[] => {
+  try {
+    return Intl.supportedValuesOf('timeZone')
+  } catch {
+    // Fallback for older browsers
+    return [
+      'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles',
+      'America/Anchorage', 'Pacific/Honolulu', 'Europe/London', 'Europe/Paris',
+      'Europe/Berlin', 'Asia/Tokyo', 'Asia/Shanghai', 'Asia/Kolkata',
+      'Australia/Sydney', 'Pacific/Auckland', 'UTC'
+    ]
+  }
+}
 
 export default function AccountSection() {
   const { userDoc } = useUser()
@@ -22,8 +37,15 @@ export default function AccountSection() {
   const [newName, setNewName] = useState("")
   const [savingName, setSavingName] = useState(false)
 
+  // Timezone state - read from flat memberships (single source of truth)
+  const [currentTimezone, setCurrentTimezone] = useState<string | null>(null)
+  const [editingTimezone, setEditingTimezone] = useState(false)
+  const [timezoneSearch, setTimezoneSearch] = useState("")
+  const [savingTimezone, setSavingTimezone] = useState(false)
 
   const editNameRef = useRef<HTMLDivElement>(null)
+  const editTimezoneRef = useRef<HTMLDivElement>(null)
+  const timezoneInputRef = useRef<HTMLInputElement>(null)
 
   const displayPhoto = userDoc?.customPhotoURL || userDoc?.photoURL
 
@@ -54,6 +76,61 @@ export default function AccountSection() {
 
     return () => document.removeEventListener("click", handleClickOutside)
   }, [editingName])
+
+  // Click outside to cancel timezone edit
+  useEffect(() => {
+    if (!editingTimezone) return
+
+    const handleClickOutside = (event: MouseEvent) => {
+      if (editTimezoneRef.current && !editTimezoneRef.current.contains(event.target as Node)) {
+        setEditingTimezone(false)
+        setTimezoneSearch("")
+      }
+    }
+
+    setTimeout(() => {
+      document.addEventListener("click", handleClickOutside)
+    }, 0)
+
+    return () => document.removeEventListener("click", handleClickOutside)
+  }, [editingTimezone])
+
+  // Focus timezone input when editing
+  useEffect(() => {
+    if (editingTimezone && timezoneInputRef.current) {
+      timezoneInputRef.current.focus()
+    }
+  }, [editingTimezone])
+
+  // Fetch timezone from flat memberships on mount (single source of truth)
+  useEffect(() => {
+    if (!userDoc?.uid || !userDoc?.activeWorkspaceId) return
+
+    const fetchTimezone = async () => {
+      try {
+        const membershipRef = doc(db, "memberships", `${userDoc.activeWorkspaceId}_${userDoc.uid}`)
+        const membershipSnap = await getDoc(membershipRef)
+        if (membershipSnap.exists()) {
+          setCurrentTimezone(membershipSnap.data().timezone || null)
+        }
+      } catch (error) {
+        console.error("[AccountSection] Failed to fetch timezone:", error)
+      }
+    }
+    fetchTimezone()
+  }, [userDoc?.uid, userDoc?.activeWorkspaceId])
+
+  // Note: Auto-detect timezone migration is handled by useTimezoneSync hook
+  // This component only handles user-initiated timezone changes
+
+  // Filter timezones based on search
+  const filteredTimezones = useMemo(() => {
+    const allTimezones = getAllTimezones()
+    if (!timezoneSearch.trim()) return allTimezones.slice(0, 50) // Show first 50 by default
+
+    const query = timezoneSearch.toLowerCase()
+    return allTimezones.filter(tz => tz.toLowerCase().includes(query)).slice(0, 50)
+  }, [timezoneSearch])
 
   const handleSaveName = async () => {
     const trimmed = newName.trim()
@@ -128,6 +205,52 @@ export default function AccountSection() {
     e.target.value = ""
   }
 
+  const handleSaveTimezone = async (timezone: string, silent = false) => {
+    if (!userDoc?.uid) return
+
+    setSavingTimezone(true)
+
+    try {
+      // Update ALL flat memberships for this user (single source of truth)
+      const userMembershipsQuery = query(
+        collection(db, "memberships"),
+        where("userId", "==", userDoc.uid)
+      )
+      const membershipsSnap = await getDocs(userMembershipsQuery)
+
+      const batch = writeBatch(db)
+      membershipsSnap.docs.forEach(membershipDoc => {
+        batch.update(membershipDoc.ref, { timezone })
+      })
+      await batch.commit()
+
+      // Update local state to reflect the change immediately
+      setCurrentTimezone(timezone)
+
+      // NO LONGER update users/{uid} or workspaces/{wsId}/members/{uid}
+      // Timezone is ONLY stored in flat memberships collection
+
+      if (!silent) {
+        showToast({
+          type: "success",
+          message: "Timezone updated"
+        })
+      }
+
+      setEditingTimezone(false)
+      setTimezoneSearch("")
+    } catch (error) {
+      console.error("Failed to update timezone:", error)
+      if (!silent) {
+        showToast({
+          type: "error",
+          message: "Failed to update timezone"
+        })
+      }
+    } finally {
+      setSavingTimezone(false)
+    }
+  }
 
   return (
     <>
@@ -255,6 +378,88 @@ export default function AccountSection() {
         </div>
       </div>
 
+      {/* Timezone Section */}
+      <div className="mt-6 pt-6 border-t border-slate-200">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <svg className="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.6}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            <span className="text-sm font-medium text-slate-700">Timezone</span>
+          </div>
+
+          {editingTimezone ? (
+            <div ref={editTimezoneRef} className="relative flex-1 ml-4 max-w-xs">
+              <input
+                ref={timezoneInputRef}
+                type="text"
+                value={timezoneSearch}
+                onChange={(e) => setTimezoneSearch(e.target.value)}
+                placeholder="Search timezone..."
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400"
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    setEditingTimezone(false)
+                    setTimezoneSearch("")
+                  }
+                }}
+              />
+              {/* Dropdown */}
+              <div className="absolute z-10 mt-1 w-full max-h-48 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg">
+                {filteredTimezones.length === 0 ? (
+                  <div className="px-3 py-2 text-sm text-slate-500">No timezones found</div>
+                ) : (
+                  filteredTimezones.map((tz) => (
+                    <button
+                      key={tz}
+                      type="button"
+                      onClick={() => handleSaveTimezone(tz)}
+                      disabled={savingTimezone}
+                      className="w-full px-3 py-2 text-left text-sm hover:bg-slate-50 transition-colors disabled:opacity-50"
+                      style={{
+                        transitionDuration: "var(--motion-d1)",
+                        transitionTimingFunction: "var(--ease-standard)"
+                      }}
+                    >
+                      {tz}
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <span className="text-sm text-slate-600">
+                {currentTimezone || "Detecting..."}
+              </span>
+              <button
+                onClick={() => setEditingTimezone(true)}
+                className="text-sm text-indigo-600 hover:text-indigo-500 font-medium transition-colors"
+                style={{
+                  transitionDuration: "var(--motion-d1)",
+                  transitionTimingFunction: "var(--ease-standard)"
+                }}
+              >
+                Change
+              </button>
+              {savingTimezone && (
+                <svg
+                  className="animate-spin h-4 w-4 text-indigo-600"
+                  xmlns="http://www.w3.org/2000/svg"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                >
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                </svg>
+              )}
+            </div>
+          )}
+        </div>
+        <p className="mt-1 text-xs text-slate-500 ml-6">
+          Used for sending task reminders at 8 AM your local time
+        </p>
+      </div>
     </>
   )
 }

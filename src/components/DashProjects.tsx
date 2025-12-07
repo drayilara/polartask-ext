@@ -61,6 +61,7 @@ type ToastState = {
   title: string
   from: TaskStatus
   to: TaskStatus
+  remindersDeleted?: number
 }
 
 type BurstState = {
@@ -965,8 +966,9 @@ export default function DashProjects({
 
       // Dynamic completion detection
       const isCompletingTask = completionStatusIds.includes(to) && !completionStatusIds.includes(from)
+      const isTargetCompletionState = completionStatusIds.includes(to)
 
-      await moveTask(cardId, to, newOrder)
+      const { remindersDeleted } = await moveTask(cardId, to, newOrder, isTargetCompletionState)
 
       // Track status change
       track.taskStatusChanged({
@@ -997,7 +999,8 @@ export default function DashProjects({
           id: cardId,
           title: movedTask.title,
           from,
-          to
+          to,
+          remindersDeleted
         })
       }
 
@@ -1063,7 +1066,8 @@ export default function DashProjects({
         newOrder = Math.floor((prevOrder + nextOrder) / 2)
       }
 
-      await moveTask(cardId, status, newOrder)
+      const isCompletionState = completionStatusIds.includes(status)
+      await moveTask(cardId, status, newOrder, isCompletionState)
     } catch (error) {
       console.error("Failed to reorder task:", error)
     }
@@ -1081,8 +1085,9 @@ export default function DashProjects({
       // Move back to original column at top
       const fromTasks = tasksByStatus[from]
       const newOrder = fromTasks.length > 0 ? (fromTasks[0]?.order || 1000) - 1000 : 0
+      const isFromCompletionState = completionStatusIds.includes(from)
 
-      moveTask(id, from, newOrder).catch((error) => {
+      moveTask(id, from, newOrder, isFromCompletionState).catch((error) => {
         console.error("Failed to undo:", error)
       })
     }
@@ -1182,6 +1187,7 @@ export default function DashProjects({
         open={taskModalOpen}
         status={taskModalStatus}
         task={selectedTask}
+        projectName={activeProject?.name}
         statuses={statuses}
         availableTags={availableTags}
         onClose={() => {
@@ -1363,7 +1369,7 @@ export default function DashProjects({
             ))}
 
             {/* Completion toast */}
-            {toast && <CompletionToast taskTitle={toast.title} onUndo={undoCompletion} />}
+            {toast && <CompletionToast taskTitle={toast.title} onUndo={undoCompletion} remindersDeleted={toast.remindersDeleted} />}
           </div>
         )}
           </div>

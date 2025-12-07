@@ -1,10 +1,11 @@
-import { useState } from "react"
-import { Info, Settings } from "lucide-react"
+import { useState, useRef, useEffect } from "react"
+import { Info, Settings, ChevronLeft, ChevronRight, Plus } from "lucide-react"
 import SearchFilterBar from "./SearchFilterBar"
+import LayoutSwitcher from "./LayoutSwitcher"
 import FeedbackDropdown from "./FeedbackDropdown"
 import UserProfileDropdown from "./UserProfileDropdown"
 import ProjectDropdown from "./ProjectDropdown"
-import WorkspaceDropdown from "./WorkspaceDropdown"
+// WorkspaceDropdown removed - workspace management moved to Settings
 import { NotificationIcon } from "./NotificationIcon"
 import { NotificationDrawer } from "./NotificationDrawer"
 import {
@@ -27,8 +28,10 @@ type DashHeaderProps = {
   onGiveFeedbackClick: () => void
   onLogOut: () => void
   onOpenFilters?: () => void
-  viewMode: "team" | "my-tasks"
-  onViewModeChange: (mode: "team" | "my-tasks") => void
+  viewMode: "team" | "my-tasks" | "workspace"
+  onViewModeChange: (mode: "team" | "my-tasks" | "workspace") => void
+  layoutMode: "grid" | "list"
+  onLayoutModeChange: (mode: "grid" | "list") => void
   filterControls: UseTaskFiltersReturn
   totalTaskCount: number
   filteredTaskCount: number
@@ -48,7 +51,7 @@ type DashHeaderProps = {
   projects: Array<{ id: string; name: string }>
   userDoc: any
   isAdmin: boolean
-  onHighlightTask: (taskId: string) => void
+  onOpenTaskFromNotification: (taskId: string, projectId: string) => void
 }
 
 export default function DashHeader({
@@ -60,6 +63,8 @@ export default function DashHeader({
   onOpenFilters,
   viewMode,
   onViewModeChange,
+  layoutMode,
+  onLayoutModeChange,
   filterControls,
   totalTaskCount,
   filteredTaskCount,
@@ -79,7 +84,7 @@ export default function DashHeader({
   projects,
   userDoc,
   isAdmin,
-  onHighlightTask
+  onOpenTaskFromNotification
 }: DashHeaderProps) {
   // Notification drawer state
   const [notificationDrawerOpen, setNotificationDrawerOpen] = useState(false)
@@ -90,29 +95,55 @@ export default function DashHeader({
   // Get Shadow DOM reference for tooltips
   const shadowRoot = useShadowRoot()
 
-  // Handle notification click - navigate to task
+  // Handle notification click - open task directly without context switching
   const handleNotificationClick = (notification: NotificationDoc) => {
     if (notification.taskId && notification.projectId) {
-      // Switch to team view and set the project
-      onViewModeChange("team")
-      onProjectChange(notification.projectId)
-
-      // Highlight the task
-      onHighlightTask(notification.taskId)
+      // Open the task in a drawer without switching view or project
+      onOpenTaskFromNotification(notification.taskId, notification.projectId)
     }
   }
 
   return (
     <>
     <header className="sticky top-0 backdrop-blur supports-[backdrop-filter]:bg-white/70 bg-white border-b border-slate-200 overflow-visible">
-      {/* Row 1: Title + Action Bar + Invite */}
+      {/* Row 1: Title/Workspace + Action Bar + Invite */}
       <div className="relative z-20 px-6 py-3 flex items-center gap-3 overflow-x-auto">
         <div className="flex-shrink-0">
-          <h1 className="text-lg font-semibold text-slate-900 whitespace-nowrap">Dashboard</h1>
-          {viewMode === "my-tasks" && (
-            <div className="flex items-center gap-1.5 mt-0.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 flex-shrink-0" />
-              <span className="text-xs font-medium text-slate-600">{workspace?.name || "Workspace"}</span>
+          {viewMode === "team" ? (
+            /* Boards view: Show workspace logo and name */
+            <div className="flex items-center gap-2.5">
+              {workspace?.logoURL ? (
+                <img
+                  src={workspace.logoURL}
+                  alt={workspace.name}
+                  className="w-7 h-7 rounded-lg object-cover flex-shrink-0"
+                />
+              ) : (
+                <div className="w-7 h-7 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center text-sm font-medium flex-shrink-0">
+                  {(workspace?.name || "W").charAt(0).toUpperCase()}
+                </div>
+              )}
+              <h1 className="text-base font-medium text-slate-800 whitespace-nowrap">
+                {workspace?.name || "Workspace"}
+              </h1>
+            </div>
+          ) : (
+            /* My Tasks / Workspace view: Show workspace logo and name */
+            <div className="flex items-center gap-2.5">
+              {workspace?.logoURL ? (
+                <img
+                  src={workspace.logoURL}
+                  alt={workspace.name}
+                  className="w-7 h-7 rounded-lg object-cover flex-shrink-0"
+                />
+              ) : (
+                <div className="w-7 h-7 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center text-sm font-medium flex-shrink-0">
+                  {(workspace?.name || "W").charAt(0).toUpperCase()}
+                </div>
+              )}
+              <h1 className="text-base font-medium text-slate-800 whitespace-nowrap">
+                {workspace?.name || "Workspace"}
+              </h1>
             </div>
           )}
         </div>
@@ -157,100 +188,33 @@ export default function DashHeader({
         </div>
       </div>
 
-      {/* Row 2: Workspace + Projects + View Switcher */}
-      <div className="px-6 pb-3 flex items-end gap-4 overflow-visible">
-        {/* Only show workspace and project dropdowns in Team view */}
+      {/* Row 2: Project Tab Bar + View Controls */}
+      <div className="px-6 pb-3 flex items-center gap-4 overflow-visible">
+        {/* Show project tab bar in Team/Boards view */}
         {viewMode === "team" && (
-          <>
-            {/* Workspace Label + Dropdown Column */}
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center gap-1.5">
-                <label className="text-xs font-medium text-slate-600">
-                  Workspace
-                </label>
-                <TooltipProvider>
-                  <Tooltip delayDuration={0}>
-                    <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        className="p-0.5 text-slate-400 hover:text-slate-600 focus:outline-none transition-colors"
-                        aria-label="Workspace info"
-                      >
-                        <Info className="w-3.5 h-3.5" />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent
-                      side="top"
-                      sideOffset={6}
-                      container={shadowRoot}
-                      className="bg-slate-900 text-white text-xs rounded-lg shadow-lg border-0 max-w-[200px]"
-                    >
-                      Workspaces organize your team and projects
-                    </TooltipContent>
-                  </Tooltip>
-                </TooltipProvider>
-              </div>
-              <WorkspaceDropdown
-                workspaces={workspaces}
-                activeWorkspaceId={activeWorkspaceId}
-                onWorkspaceChange={onWorkspaceChange}
-                onAddWorkspace={onAddWorkspace}
-                onEditWorkspace={onEditWorkspace}
-                onDeleteWorkspace={onDeleteWorkspace}
-              />
-            </div>
-
-            {/* Slash separator */}
-            <span className="text-slate-400 text-base mb-1.5 flex-shrink-0">
-              /
-            </span>
-
-            {/* Project Label + Dropdown Column */}
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center gap-1.5">
-                <label className="text-xs font-medium text-slate-600">
-                  Project
-                </label>
-                <TooltipProvider>
-                  <Tooltip delayDuration={0}>
-                    <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        className="p-0.5 text-slate-400 hover:text-slate-600 focus:outline-none transition-colors"
-                        aria-label="Project info"
-                      >
-                        <Info className="w-3.5 h-3.5" />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent
-                      side="top"
-                      sideOffset={6}
-                      container={shadowRoot}
-                      className="bg-slate-900 text-white text-xs rounded-lg shadow-lg border-0 max-w-[200px]"
-                    >
-                      Projects group related tasks within a workspace
-                    </TooltipContent>
-                  </Tooltip>
-                </TooltipProvider>
-              </div>
-              <ProjectDropdown
-                projects={projects}
-                activeProjectId={activeProjectId}
-                onProjectChange={onProjectChange}
-                onAddProject={onAddProject}
-                onEditProject={onEditProject}
-                onDeleteProject={onDeleteProject}
-                isAdmin={isAdmin}
-              />
-            </div>
-          </>
+          <ProjectTabBar
+            projects={projects}
+            activeProjectId={activeProjectId}
+            onProjectChange={onProjectChange}
+            onAddProject={onAddProject}
+            isAdmin={isAdmin}
+          />
         )}
-        <div className="ml-auto">
+        {/* View Controls - grouped on the right */}
+        <div className="ml-auto flex items-center gap-2">
           <ViewSwitcher
             value={viewMode}
             onChange={onViewModeChange}
             userDoc={userDoc}
+            isAdminOrOwner={isAdmin}
           />
+          {/* Layout Switcher - only in team/boards view */}
+          {viewMode === "team" && (
+            <LayoutSwitcher
+              value={layoutMode}
+              onChange={onLayoutModeChange}
+            />
+          )}
         </div>
       </div>
     </header>
@@ -267,25 +231,36 @@ export default function DashHeader({
 
 /* ---------- View Switcher ---------- */
 type ViewSwitcherProps = {
-  value: "team" | "my-tasks"
-  onChange: (mode: "team" | "my-tasks") => void
+  value: "team" | "my-tasks" | "workspace"
+  onChange: (mode: "team" | "my-tasks" | "workspace") => void
   userDoc: any
+  isAdminOrOwner: boolean
 }
 
-function ViewSwitcher({ value, onChange, userDoc }: ViewSwitcherProps) {
-  const thumbX = value === "team" ? "translateX(0%)" : "translateX(100%)"
+function ViewSwitcher({ value, onChange, userDoc, isAdminOrOwner }: ViewSwitcherProps) {
+  // For admins/owners: 3 tabs (my-tasks=0%, team=100%, workspace=200%)
+  // For members: 2 tabs (my-tasks=0%, team=100%)
+  const thumbX = value === "my-tasks"
+    ? "translateX(0%)"
+    : value === "team"
+      ? "translateX(100%)"
+      : "translateX(200%)"
 
   return (
     <div className="inline-flex items-center">
       <div
-        className="relative grid grid-cols-2 rounded-2xl border border-slate-200 bg-white p-1 shadow-sm w-[230px]"
+        className={`relative grid rounded-2xl border border-slate-200 bg-white p-1 shadow-sm ${
+          isAdminOrOwner ? "grid-cols-3 w-[320px]" : "grid-cols-2 w-[220px]"
+        }`}
         role="tablist"
         aria-label="View switcher"
       >
         {/* Animated thumb */}
         <div
           aria-hidden
-          className="pointer-events-none absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-xl bg-slate-100 shadow-[inset_0_0_0_1px_rgba(148,163,184,0.35)]"
+          className={`pointer-events-none absolute inset-y-1 left-1 rounded-xl bg-slate-100 shadow-[inset_0_0_0_1px_rgba(148,163,184,0.35)] ${
+            isAdminOrOwner ? "w-[calc(33.333%-0.25rem)]" : "w-[calc(50%-0.25rem)]"
+          }`}
           style={{
             transform: thumbX,
             transitionProperty: "transform",
@@ -293,16 +268,7 @@ function ViewSwitcher({ value, onChange, userDoc }: ViewSwitcherProps) {
             transitionDuration: "var(--motion-d3)"
           }}
         />
-        <button
-          role="tab"
-          aria-selected={value === "team"}
-          onClick={() => onChange("team")}
-          className={`relative z-10 h-8 px-3 text-sm rounded-xl transition-colors whitespace-nowrap ${
-            value === "team" ? "text-indigo-700" : "text-slate-600 hover:text-slate-800"
-          }`}
-        >
-          Team
-        </button>
+        {/* Tab 1: My Tasks */}
         <button
           role="tab"
           aria-selected={value === "my-tasks"}
@@ -324,7 +290,165 @@ function ViewSwitcher({ value, onChange, userDoc }: ViewSwitcherProps) {
           )}
           <span className="whitespace-nowrap">My Tasks</span>
         </button>
+        {/* Tab 2: Boards */}
+        <button
+          role="tab"
+          aria-selected={value === "team"}
+          onClick={() => onChange("team")}
+          className={`relative z-10 h-8 px-3 text-sm rounded-xl transition-colors whitespace-nowrap ${
+            value === "team" ? "text-indigo-700" : "text-slate-600 hover:text-slate-800"
+          }`}
+        >
+          Boards
+        </button>
+        {/* Tab 3: Workspace - Only visible to admins/owners */}
+        {isAdminOrOwner && (
+          <button
+            role="tab"
+            aria-selected={value === "workspace"}
+            onClick={() => onChange("workspace")}
+            className={`relative z-10 h-8 px-3 text-sm rounded-xl transition-colors whitespace-nowrap ${
+              value === "workspace" ? "text-indigo-700" : "text-slate-600 hover:text-slate-800"
+            }`}
+          >
+            Workspace
+          </button>
+        )}
       </div>
+    </div>
+  )
+}
+
+/* ---------- Project Tab Bar ---------- */
+type ProjectTabBarProps = {
+  projects: Array<{ id: string; name: string }>
+  activeProjectId: string | null
+  onProjectChange: (projectId: string) => void
+  onAddProject: () => void
+  isAdmin: boolean
+}
+
+function ProjectTabBar({
+  projects,
+  activeProjectId,
+  onProjectChange,
+  onAddProject,
+  isAdmin
+}: ProjectTabBarProps) {
+  const scrollContainerRef = useRef<HTMLDivElement>(null)
+  const [canScrollLeft, setCanScrollLeft] = useState(false)
+  const [canScrollRight, setCanScrollRight] = useState(false)
+
+  // Check scroll position to update arrow states
+  const updateScrollState = () => {
+    const container = scrollContainerRef.current
+    if (!container) return
+
+    setCanScrollLeft(container.scrollLeft > 0)
+    setCanScrollRight(
+      container.scrollLeft < container.scrollWidth - container.clientWidth - 1
+    )
+  }
+
+  // Update scroll state on mount and when projects change
+  useEffect(() => {
+    updateScrollState()
+    // Also update on resize
+    window.addEventListener("resize", updateScrollState)
+    return () => window.removeEventListener("resize", updateScrollState)
+  }, [projects])
+
+  // Scroll to active project on mount/change
+  useEffect(() => {
+    if (!activeProjectId || !scrollContainerRef.current) return
+
+    const activeButton = scrollContainerRef.current.querySelector(
+      `[data-project-id="${activeProjectId}"]`
+    ) as HTMLElement
+
+    if (activeButton) {
+      activeButton.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+        inline: "center"
+      })
+    }
+  }, [activeProjectId])
+
+  const scrollBy = (direction: "left" | "right") => {
+    const container = scrollContainerRef.current
+    if (!container) return
+
+    const scrollAmount = 200
+    container.scrollBy({
+      left: direction === "left" ? -scrollAmount : scrollAmount,
+      behavior: "smooth"
+    })
+  }
+
+  return (
+    <div className="flex items-center gap-1.5">
+      {/* Left arrow */}
+      <button
+        onClick={() => scrollBy("left")}
+        disabled={!canScrollLeft}
+        className={`flex items-center justify-center w-7 h-7 rounded-lg border transition-all ${
+          canScrollLeft
+            ? "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-800 shadow-sm"
+            : "border-slate-100 bg-slate-50 text-slate-300 cursor-not-allowed"
+        }`}
+        aria-label="Scroll left"
+      >
+        <ChevronLeft className="w-4 h-4" />
+      </button>
+
+      {/* Scrollable project pills */}
+      <div
+        ref={scrollContainerRef}
+        onScroll={updateScrollState}
+        className="flex items-center gap-1.5 overflow-x-auto scrollbar-hide max-w-[500px]"
+        style={{ scrollbarWidth: "none", msOverflowStyle: "none" }}
+      >
+        {projects.map((project) => (
+          <button
+            key={project.id}
+            data-project-id={project.id}
+            onClick={() => onProjectChange(project.id)}
+            className={`flex-shrink-0 px-3 py-1.5 rounded-xl text-sm font-medium transition-all ${
+              activeProjectId === project.id
+                ? "bg-indigo-100 text-indigo-700 shadow-sm"
+                : "text-slate-600 hover:bg-slate-100 hover:text-slate-800"
+            }`}
+          >
+            {project.name}
+          </button>
+        ))}
+      </div>
+
+      {/* Right arrow */}
+      <button
+        onClick={() => scrollBy("right")}
+        disabled={!canScrollRight}
+        className={`flex items-center justify-center w-7 h-7 rounded-lg border transition-all ${
+          canScrollRight
+            ? "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-800 shadow-sm"
+            : "border-slate-100 bg-slate-50 text-slate-300 cursor-not-allowed"
+        }`}
+        aria-label="Scroll right"
+      >
+        <ChevronRight className="w-4 h-4" />
+      </button>
+
+      {/* Add project button (admin only) - outside to the right */}
+      {isAdmin && (
+        <button
+          onClick={onAddProject}
+          className="flex items-center justify-center w-7 h-7 rounded-lg border border-slate-200 bg-white text-slate-400 hover:bg-slate-50 hover:text-slate-600 shadow-sm transition-all"
+          aria-label="Add board"
+        >
+          <Plus className="w-4 h-4" />
+        </button>
+      )}
     </div>
   )
 }

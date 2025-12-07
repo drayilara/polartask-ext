@@ -12,6 +12,8 @@ export type EmailNotificationType =
   | "onAssignedTaskUpdated"
   | "onCommentAdded"           // New comment on followed task
   | "onMentionInComment"       // User @mentioned in comment
+  | "onTaskDueSoon"            // Task due tomorrow reminder
+  | "onTaskOverdue"            // Task past due reminder
 
 /**
  * Check if a user should receive an email notification for a specific event

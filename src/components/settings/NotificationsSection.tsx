@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useId } from "react"
-import { doc, setDoc, serverTimestamp } from "firebase/firestore"
+import { doc, setDoc, serverTimestamp, collection, query, where, getDocs, writeBatch } from "firebase/firestore"
 import { db } from "~/utils/firebase"
 import { useUser } from "~/hooks/useUser"
 import { useToast } from "~/hooks/useToast"
@@ -76,6 +76,25 @@ export default function NotificationsSection() {
             updates,
             { merge: true }
           )
+
+          // If toggling the master "enabled" switch, also update all flat memberships
+          // This allows the cron job to check emailEnabled without extra queries
+          if (key === 'enabled') {
+            const membershipsQuery = query(
+              collection(db, "memberships"),
+              where("userId", "==", userDoc.uid)
+            )
+            const membershipsSnap = await getDocs(membershipsQuery)
+
+            if (membershipsSnap.docs.length > 0) {
+              const batch = writeBatch(db)
+              membershipsSnap.docs.forEach(membershipDoc => {
+                batch.update(membershipDoc.ref, { emailEnabled: value })
+              })
+              await batch.commit()
+            }
+          }
+
           setSaving(null)
         } catch (error) {
           console.error("Failed to save notification preference:", error)

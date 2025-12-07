@@ -6,6 +6,7 @@ import { useAuth } from "../hooks/useAuth"
 import { InviteFailurePanel } from "./InviteFailureScreens"
 import DashboardWrapper from "./Dashboard"
 import {useUser} from "~/hooks/useUser"
+import { useTimezoneSync } from "~/hooks/useTimezoneSync"
 import { useWorkspace } from "~/hooks/useWorkspace"
 import { useProjects } from "~/hooks/useProjects"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
@@ -41,6 +42,10 @@ export default function Canvas({ canvasRef }: Props) {
   } = useAuth()
 
   const {userDoc} = useUser()
+
+  // Lazy migration: sync timezone to flat memberships if missing
+  useTimezoneSync(userDoc)
+
   const { workspace } = useWorkspace(userDoc?.activeWorkspaceId)
   const { projects } = useProjects(userDoc?.activeWorkspaceId)
   const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)

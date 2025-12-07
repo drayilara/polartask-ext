@@ -17,6 +17,7 @@ export type UserDoc = {
   activeProjectId?: string | null
   workspaceIds?: string[]
   notifications?: any
+  timezone?: string | null  // IANA timezone e.g., "America/New_York"
   [key: string]: any
 }
 

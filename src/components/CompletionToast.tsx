@@ -4,9 +4,10 @@
 type CompletionToastProps = {
   taskTitle: string
   onUndo: () => void
+  remindersDeleted?: number
 }
 
-export default function CompletionToast({ taskTitle, onUndo }: CompletionToastProps) {
+export default function CompletionToast({ taskTitle, onUndo, remindersDeleted }: CompletionToastProps) {
   return (
     <div className="fixed left-4 bottom-4 z-40">
       <div className="flex items-center gap-2 rounded-2xl border border-slate-200 bg-white px-3 py-2 text-sm shadow-lg animate-toast-in">
@@ -20,6 +21,11 @@ export default function CompletionToast({ taskTitle, onUndo }: CompletionToastPr
         {/* Message */}
         <div className="text-slate-800">
           Marked <span className="font-medium">{taskTitle}</span> as done
+          {remindersDeleted && remindersDeleted > 0 && (
+            <span className="text-slate-500">
+              {" "}({remindersDeleted} {remindersDeleted === 1 ? "reminder" : "reminders"} cleared)
+            </span>
+          )}
         </div>
 
         {/* Undo button */}

@@ -46,9 +46,9 @@ export type UseTasksReturn = {
   loading: boolean
   error: string | null
   createTask: (args: CreateTaskArgs) => Promise<string>
-  updateTask: (taskId: string, updates: Partial<TaskDoc>) => Promise<void>
+  updateTask: (taskId: string, updates: Partial<TaskDoc>) => Promise<{ remindersDeleted: number }>
   deleteTask: (taskId: string) => Promise<void>
-  moveTask: (taskId: string, newStatus: TaskStatus, newOrder: number) => Promise<void>
+  moveTask: (taskId: string, newStatus: TaskStatus, newOrder: number, isCompletionState: boolean) => Promise<{ remindersDeleted: number }>
 }
 
 export function useTasks(
@@ -157,14 +157,22 @@ export function useTasks(
   )
 
   const updateTask = useCallback(
-    async (taskId: string, updates: Partial<TaskDoc>): Promise<void> => {
+    async (taskId: string, updates: Partial<TaskDoc>): Promise<{ remindersDeleted: number }> => {
       if (!workspaceId || !projectId) {
         throw new Error("Workspace and project required")
       }
 
+      // Optimistic update: update local state immediately to prevent UI jank
+      setTasks((prevTasks) =>
+        prevTasks.map((t) =>
+          t.id === taskId ? { ...t, ...updates } : t
+        )
+      )
+
       try {
-        await updateTaskDb(db, workspaceId, projectId, taskId, updates)
+        return await updateTaskDb(db, workspaceId, projectId, taskId, updates)
       } catch (err: any) {
+        // On failure, Firestore listener will auto-correct the state
         setError(err?.message ?? String(err))
         throw err
       }
@@ -192,15 +200,25 @@ export function useTasks(
     async (
       taskId: string,
       newStatus: TaskStatus,
-      newOrder: number
-    ): Promise<void> => {
+      newOrder: number,
+      isCompletionState: boolean
+    ): Promise<{ remindersDeleted: number }> => {
       if (!workspaceId || !projectId) {
         throw new Error("Workspace and project required")
       }
 
+      // Optimistic update: update local state immediately to prevent UI jank
+      // This ensures the task appears in the new column instantly without waiting for Firestore
+      setTasks((prevTasks) =>
+        prevTasks.map((t) =>
+          t.id === taskId ? { ...t, status: newStatus, order: newOrder } : t
+        )
+      )
+
       try {
-        await moveTaskDb(db, workspaceId, projectId, taskId, newStatus, newOrder)
+        return await moveTaskDb(db, workspaceId, projectId, taskId, newStatus, newOrder, isCompletionState)
       } catch (err: any) {
+        // On failure, Firestore listener will auto-correct the state
         setError(err?.message ?? String(err))
         throw err
       }
