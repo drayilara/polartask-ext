@@ -6,9 +6,12 @@ import { useUser } from "~/hooks/useUser"
 import { useWorkspace } from "~/hooks/useWorkspace"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
 import { usePendingInvites } from "~/hooks/usePendingInvites"
+import { useWorkspaceTags } from "~/hooks/useWorkspaceTags"
 import { useToast } from "~/hooks/useToast"
-import { removeMemberFromWorkspace, updateMemberRole } from "~/utils/db"
+import { removeMemberFromWorkspace, updateMemberRole, getOrCreateWorkspaceTag, updateWorkspaceTagColor, deleteWorkspaceTag } from "~/utils/db"
 import { track } from "~/utils/analytics"
+import { TAG_COLORS } from "~/utils/tagColors"
+import { Trash2 } from "lucide-react"
 
 /* ---------- Custom Select Component ---------- */
 type SelectProps = {
@@ -52,6 +55,7 @@ export default function WorkspaceSection() {
   const { workspace } = useWorkspace(userDoc?.activeWorkspaceId)
   const { members, loading: membersLoading } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
   const { invites } = usePendingInvites(userDoc?.activeWorkspaceId)
+  const workspaceTags = useWorkspaceTags(userDoc?.activeWorkspaceId)
   const { showToast } = useToast()
 
   // Local state
@@ -59,6 +63,13 @@ export default function WorkspaceSection() {
   const [editingName, setEditingName] = useState(false)
   const [nameInput, setNameInput] = useState("")
   const [saving, setSaving] = useState(false)
+
+  // Tag management state
+  const [newTagName, setNewTagName] = useState("")
+  const [creatingTag, setCreatingTag] = useState(false)
+  const [deletingTag, setDeletingTag] = useState<string | null>(null)
+  const [editingTagColor, setEditingTagColor] = useState<string | null>(null)
+
   const [removingMember, setRemovingMember] = useState<{
     userId: string
     transferTo: string | null
@@ -104,7 +115,7 @@ export default function WorkspaceSection() {
     setSaving(true)
     try {
       await setDoc(
-        doc(db, `workspaces/${userDoc.activeWorkspaceId}`),
+        doc(db, "workspaces", userDoc.activeWorkspaceId),
         { name: trimmed, updatedAt: serverTimestamp() },
         { merge: true }
       )
@@ -231,6 +242,58 @@ export default function WorkspaceSection() {
     } catch (error) {
       console.error("Failed to cancel invite:", error)
       showToast({ type: "error", message: "Failed to cancel invite" })
+    }
+  }
+
+  // ============================================================================
+  // TAG HANDLERS
+  // ============================================================================
+
+  const handleCreateTag = async () => {
+    const trimmed = newTagName.trim().toLowerCase()
+    if (!trimmed || !userDoc?.activeWorkspaceId || !userDoc?.uid) return
+
+    // Check if tag already exists
+    if (workspaceTags.some((t) => t.name === trimmed)) {
+      showToast({ type: "error", message: "Tag already exists" })
+      return
+    }
+
+    setCreatingTag(true)
+    try {
+      await getOrCreateWorkspaceTag(userDoc.activeWorkspaceId, trimmed, userDoc.uid)
+      showToast({ type: "success", message: `Tag "${trimmed}" created` })
+      setNewTagName("")
+    } catch (error) {
+      console.error("Failed to create tag:", error)
+      showToast({ type: "error", message: "Failed to create tag" })
+    } finally {
+      setCreatingTag(false)
+    }
+  }
+
+  const handleTagColorChange = async (tagName: string, colorKey: string) => {
+    if (!userDoc?.activeWorkspaceId) return
+
+    try {
+      await updateWorkspaceTagColor(userDoc.activeWorkspaceId, tagName, colorKey)
+      setEditingTagColor(null)
+    } catch (error) {
+      console.error("Failed to update tag color:", error)
+      showToast({ type: "error", message: "Failed to update tag color" })
+    }
+  }
+
+  const handleDeleteTag = async (tagName: string) => {
+    if (!userDoc?.activeWorkspaceId) return
+
+    try {
+      await deleteWorkspaceTag(userDoc.activeWorkspaceId, tagName)
+      showToast({ type: "success", message: `Tag "${tagName}" deleted from all tasks` })
+      setDeletingTag(null)
+    } catch (error) {
+      console.error("Failed to delete tag:", error)
+      showToast({ type: "error", message: "Failed to delete tag" })
     }
   }
 
@@ -606,8 +669,112 @@ export default function WorkspaceSection() {
                 </div>
               </div>
 
+              {/* Workspace Tags */}
+              <div className="pt-4 border-t border-slate-200">
+                <h4 className="text-sm font-semibold text-slate-900 mb-2">Workspace Tags</h4>
+                <p className="text-xs text-slate-500 mb-3">
+                  These tags are available across all projects. Deleting a tag removes it from all tasks.
+                </p>
+
+                {/* Create new tag */}
+                <div className="flex items-center gap-2 mb-3">
+                  <input
+                    type="text"
+                    value={newTagName}
+                    onChange={(e) => setNewTagName(e.target.value)}
+                    placeholder="New tag name..."
+                    maxLength={30}
+                    className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400"
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") handleCreateTag()
+                    }}
+                  />
+                  <button
+                    onClick={handleCreateTag}
+                    disabled={creatingTag || !newTagName.trim()}
+                    className="rounded-xl bg-indigo-600 text-white px-3 py-1.5 text-sm shadow hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-400 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                    style={{
+                      transitionDuration: "var(--motion-d1)",
+                      transitionTimingFunction: "var(--ease-standard)"
+                    }}
+                  >
+                    {creatingTag ? "..." : "Add"}
+                  </button>
+                </div>
+
+                {/* Tags list */}
+                {workspaceTags.length === 0 ? (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-center">
+                    <p className="text-sm text-slate-500">No workspace tags yet</p>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {workspaceTags.map((tag) => (
+                      <div
+                        key={tag.name}
+                        className="flex items-center gap-2 p-2 rounded-xl border border-slate-200 bg-white"
+                      >
+                        {/* Color swatch */}
+                        <div className="relative">
+                          <button
+                            onClick={() => setEditingTagColor(editingTagColor === tag.name ? null : tag.name)}
+                            className="w-6 h-6 rounded-full border-2 border-white shadow-sm"
+                            style={{ backgroundColor: tag.color.hex }}
+                            title="Change color"
+                          />
+                          {/* Color picker dropdown */}
+                          {editingTagColor === tag.name && (
+                            <div className="absolute top-8 left-0 z-10 bg-white rounded-xl shadow-lg border border-slate-200 p-2 grid grid-cols-5 gap-1">
+                              {TAG_COLORS.map((color) => (
+                                <button
+                                  key={color.key}
+                                  onClick={() => handleTagColorChange(tag.name, color.key)}
+                                  className="w-6 h-6 rounded-full border-2 border-white shadow-sm hover:scale-110 transition-transform"
+                                  style={{ backgroundColor: color.hex }}
+                                  title={color.name}
+                                />
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Tag name */}
+                        <span className="flex-1 text-sm text-slate-900">{tag.name}</span>
+
+                        {/* Delete button */}
+                        {deletingTag === tag.name ? (
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs text-slate-500">Delete?</span>
+                            <button
+                              onClick={() => handleDeleteTag(tag.name)}
+                              className="text-xs text-rose-600 hover:text-rose-700 font-medium"
+                            >
+                              Yes
+                            </button>
+                            <button
+                              onClick={() => setDeletingTag(null)}
+                              className="text-xs text-slate-500 hover:text-slate-600"
+                            >
+                              No
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            onClick={() => setDeletingTag(tag.name)}
+                            className="p-1 text-slate-400 hover:text-rose-500 transition-colors"
+                            title="Delete tag"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               {/* Pending Invites */}
-              <div className="pt-2">
+              <div className="pt-4 border-t border-slate-200">
                   <h5 className="text-sm font-semibold text-slate-900 mb-1">Pending Invites ({invites.length})</h5>
                   {invites.length === 0 ? (
                     <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center">

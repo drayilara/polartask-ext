@@ -1,7 +1,8 @@
 import { doc, getDoc } from "firebase/firestore"
 import { db } from "./firebase"
-import type { CommentDoc } from "~/types/comments"
+import type { CommentDoc, MentionData } from "~/types/comments"
 import type { TaskDoc } from "./db"
+import { createComment } from "./db"
 import { getTaskFollowers, autoFollowTask } from "./taskFollowers"
 import { logTaskNotification, logTaskNotifications } from "./inAppNotifications"
 import { shouldSendEmailNotification } from "./taskNotifications"
@@ -98,9 +99,10 @@ async function handleCommentAdded(comment: CommentDoc, task: TaskDoc): Promise<v
     )
   }
 
-  // Send regular comment notifications (with aggregation)
-  if (regularRecipients.length > 0) {
-    console.log(`[commentNotifications] Sending ${regularRecipients.length} comment notifications`)
+  // Send regular comment notifications ONLY if there are NO @mentions
+  // When someone is specifically mentioned, only they should be notified - not all followers
+  if (regularRecipients.length > 0 && mentionedUserIds.length === 0) {
+    console.log(`[commentNotifications] Sending ${regularRecipients.length} comment notifications (no mentions)`)
 
     await Promise.allSettled(
       regularRecipients.map(async (userId) => {
@@ -298,5 +300,70 @@ async function sendCommentEmail(
   } catch (error) {
     console.error(`[commentNotifications] Failed to send ${notificationType} email:`, error)
     // Don't throw - email failures shouldn't break notifications
+  }
+}
+
+/**
+ * Creates a comment and sends notifications in one call.
+ * Use this when creating comments outside of the useComments hook
+ * (e.g., pending comments saved during task creation).
+ */
+export async function createCommentWithNotifications(
+  workspaceId: string,
+  projectId: string,
+  taskId: string,
+  commentData: {
+    content: string
+    mentions: MentionData[]
+    createdBy: string
+    createdByName: string
+    createdByPhoto: string
+  }
+): Promise<string | null> {
+  try {
+    // Create the comment in Firestore
+    const commentId = await createComment(db, workspaceId, projectId, taskId, commentData)
+
+    if (!commentId) {
+      console.error("[createCommentWithNotifications] Failed to create comment")
+      return null
+    }
+
+    // Auto-follow the commenter
+    await autoFollowTask(taskId, projectId, workspaceId, commentData.createdBy).catch(err =>
+      console.error("[createCommentWithNotifications] Auto-follow failed:", err)
+    )
+
+    // Fetch task document for notifications
+    const taskRef = doc(db, `workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}`)
+    const taskSnap = await getDoc(taskRef)
+
+    if (!taskSnap.exists()) {
+      console.warn("[createCommentWithNotifications] Task not found, skipping notifications")
+      return commentId
+    }
+
+    const taskData = { id: taskSnap.id, ...taskSnap.data() } as TaskDoc
+
+    // Fetch the comment document
+    const commentRef = doc(db, `workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}/comments/${commentId}`)
+    const commentSnap = await getDoc(commentRef)
+
+    if (!commentSnap.exists()) {
+      console.warn("[createCommentWithNotifications] Comment not found, skipping notifications")
+      return commentId
+    }
+
+    const commentDoc = { id: commentSnap.id, ...commentSnap.data() } as CommentDoc
+
+    // Send notifications (non-blocking)
+    sendCommentNotifications(commentDoc, taskData, "added").catch(err =>
+      console.error("[createCommentWithNotifications] Failed to send notifications:", err)
+    )
+
+    return commentId
+  } catch (error) {
+    console.error("[createCommentWithNotifications] Error:", error)
+    throw error
   }
 }

@@ -1,9 +1,9 @@
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef } from "react"
 import { CommentInput } from "./CommentInput"
 import { CommentItem } from "./CommentItem"
 import { useComments } from "~/hooks/useComments"
-import { MessageSquare, ChevronDown } from "lucide-react"
-import { type MentionData } from "~/types/comments"
+import { MessageSquare, ChevronUp } from "lucide-react"
+import { type MentionData, type FileAttachment } from "~/types/comments"
 
 interface CommentsSectionProps {
   taskId: string
@@ -16,14 +16,10 @@ export function CommentsSection({
   projectId,
   workspaceId
 }: CommentsSectionProps) {
-  // Debug logging for props
-  useEffect(() => {
-    console.log('CommentsSection mounted with props:', {
-      taskId,
-      projectId,
-      workspaceId
-    })
-  }, [taskId, projectId, workspaceId])
+  const messagesEndRef = useRef<HTMLDivElement>(null)
+  const scrollContainerRef = useRef<HTMLDivElement>(null)
+  const isLoadingMoreRef = useRef(false)
+  const prevNewestCommentIdRef = useRef<string | null>(null)
 
   const {
     comments,
@@ -33,28 +29,57 @@ export function CommentsSection({
     addComment,
     editComment,
     deleteComment,
+    removeAttachment,
     loadMore
   } = useComments(workspaceId, projectId, taskId)
 
   const [isLoadingMore, setIsLoadingMore] = useState(false)
 
-  const handleAddComment = async (content: string, mentions: MentionData[]) => {
-    console.log('CommentsSection handleAddComment called')
-    await addComment(content, mentions)
+  // Reverse comments to show oldest first (chat style)
+  const sortedComments = [...comments].reverse()
+
+  // Get the newest comment ID (last in original array, which is first/most recent)
+  const newestCommentId = comments.length > 0 ? comments[0].id : null
+
+  // Scroll to bottom only when a NEW comment is added (not when loading older comments)
+  useEffect(() => {
+    // Skip if we're loading more (older) comments
+    if (isLoadingMoreRef.current) {
+      isLoadingMoreRef.current = false
+      return
+    }
+
+    // Only scroll if the newest comment changed (new comment was added)
+    if (
+      messagesEndRef.current &&
+      newestCommentId &&
+      newestCommentId !== prevNewestCommentIdRef.current
+    ) {
+      messagesEndRef.current.scrollIntoView({ behavior: "smooth" })
+    }
+
+    prevNewestCommentIdRef.current = newestCommentId
+  }, [newestCommentId])
+
+  const handleAddComment = async (content: string, mentions: MentionData[], imageUrls?: string[], fileAttachments?: FileAttachment[]) => {
+    await addComment(content, mentions, imageUrls, fileAttachments)
   }
 
   const handleEditComment = async (commentId: string, content: string, mentions: MentionData[]) => {
-    console.log('CommentsSection handleEditComment called with:', { commentId, content, mentions })
     await editComment(commentId, content, mentions)
   }
 
   const handleDeleteComment = async (commentId: string) => {
-    console.log('CommentsSection handleDeleteComment called with commentId:', commentId)
     await deleteComment(commentId)
+  }
+
+  const handleRemoveAttachment = async (commentId: string, attachmentUrl: string, type: 'image' | 'file') => {
+    await removeAttachment(commentId, attachmentUrl, type)
   }
 
   const handleLoadMore = async () => {
     setIsLoadingMore(true)
+    isLoadingMoreRef.current = true // Flag to prevent scroll-to-bottom
     try {
       await loadMore()
     } finally {
@@ -77,8 +102,8 @@ export function CommentsSection({
         )}
       </div>
 
-      {/* Comments List */}
-      <div className="space-y-4 mb-4">
+      {/* Messages Area */}
+      <div className="space-y-3 mb-4 max-h-[400px] overflow-y-auto px-1">
         {loading && comments.length === 0 ? (
           <div className="flex items-center justify-center py-8">
             <div className="animate-spin h-5 w-5 border-2 border-slate-300 dark:border-slate-600 rounded-full border-t-transparent" />
@@ -91,53 +116,69 @@ export function CommentsSection({
           <div className="text-center py-8">
             <MessageSquare className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto mb-2" />
             <p className="text-sm text-slate-500 dark:text-slate-400">
-              No comments yet. Be the first to comment!
+              No comments yet. Add one below!
             </p>
           </div>
         ) : (
           <>
-            {/* Show newest comments first (they're already sorted desc from the hook) */}
-            {comments.map((comment) => (
-              <CommentItem
-                key={comment.id}
-                comment={comment}
-                workspaceId={workspaceId}
-                onEdit={handleEditComment}
-                onDelete={handleDeleteComment}
-              />
-            ))}
-
-            {/* Load More Button */}
+            {/* Load More Button - at top since oldest first */}
             {hasMore && (
-              <div className="text-center pt-2">
+              <div className="text-center pb-2">
                 <button
                   onClick={handleLoadMore}
                   disabled={isLoadingMore}
-                  className="inline-flex items-center gap-1 px-3 py-1 text-sm text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-md transition-colors disabled:opacity-50"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 text-sm text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full transition-colors disabled:opacity-50"
                 >
                   {isLoadingMore ? (
                     <>
-                      <div className="animate-spin h-3 w-3 border-2 border-slate-400 dark:border-slate-500 rounded-full border-t-transparent" />
+                      <div className="animate-spin h-3 w-3 border-2 border-slate-400 rounded-full border-t-transparent" />
                       Loading...
                     </>
                   ) : (
                     <>
-                      <ChevronDown className="w-4 h-4" />
-                      Load more comments
+                      <ChevronUp className="w-4 h-4" />
+                      Load earlier comments
                     </>
                   )}
                 </button>
               </div>
             )}
+
+            {/* Loading indicator for earlier comments */}
+            {isLoadingMore && (
+              <div className="flex items-center justify-center gap-2 py-3">
+                <div className="animate-spin h-4 w-4 border-2 border-indigo-500 rounded-full border-t-transparent" />
+                <span className="text-xs text-slate-500 dark:text-slate-400">Loading earlier comments...</span>
+              </div>
+            )}
+
+            {/* Messages - oldest first */}
+            {sortedComments.map((comment) => (
+              <CommentItem
+                key={comment.id}
+                comment={comment}
+                workspaceId={workspaceId}
+                projectId={projectId}
+                onEdit={handleEditComment}
+                onDelete={handleDeleteComment}
+                onRemoveAttachment={handleRemoveAttachment}
+              />
+            ))}
+
+            {/* Scroll anchor */}
+            <div ref={messagesEndRef} />
           </>
         )}
       </div>
 
-      {/* Comment Input */}
-      <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
+      {/* Chat Input */}
+      <div className="pt-3 border-t border-slate-100 dark:border-slate-800">
         <CommentInput
           workspaceId={workspaceId}
+          projectId={projectId}
+          taskId={taskId}
           onSubmit={handleAddComment}
+          placeholder="Add a comment..."
         />
       </div>
     </div>

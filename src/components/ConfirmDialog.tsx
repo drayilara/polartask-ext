@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react"
+import Portal from "~/components/Portal"
 
 type ConfirmDialogProps = {
   open: boolean
@@ -6,7 +7,7 @@ type ConfirmDialogProps = {
   onConfirm: () => void | Promise<void>
   title: string
   entityName?: string // Name of the item being deleted (e.g., "Project Alpha")
-  description: string
+  description: React.ReactNode
   confirmText?: string
   requireTyping?: string // Email/name to type for confirmation
   danger?: boolean // Red styling for destructive actions (default true)
@@ -82,13 +83,14 @@ export default function ConfirmDialog({
   if (!open) return null
 
   return (
-    <div
-      className="fixed inset-0 z-[10000] flex items-center justify-center"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="confirm-title"
-      aria-describedby="confirm-desc"
-    >
+    <Portal>
+      <div
+        className="fixed inset-0 z-[10000] flex items-center justify-center"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="confirm-title"
+        aria-describedby="confirm-desc"
+      >
       {/* Backdrop */}
       <div
         onClick={handleClose}
@@ -120,9 +122,9 @@ export default function ConfirmDialog({
                 {entityName && (
                   <p className="text-sm text-slate-700 mt-0.5 truncate">{entityName}</p>
                 )}
-                <p id="confirm-desc" className="text-sm text-slate-600 mt-2">
+                <div id="confirm-desc" className="text-sm text-slate-600 mt-2">
                   {description}
-                </p>
+                </div>
               </div>
             </div>
 
@@ -178,6 +180,7 @@ export default function ConfirmDialog({
         </div>
       </div>
     </div>
+    </Portal>
   )
 }
 

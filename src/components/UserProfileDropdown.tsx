@@ -17,8 +17,12 @@ export default function UserProfileDropdown({
   const buttonRef = useRef<HTMLButtonElement>(null)
   const [position, setPosition] = useState({ top: 0, left: 0 })
 
-  // Get user's role in active workspace
-  const { role } = useCurrentUserRole(userDoc?.activeWorkspaceId, userDoc?.uid)
+  // Get user's role in active workspace (pass boardOnlyAccess for board-only users)
+  const { role } = useCurrentUserRole(
+    userDoc?.activeWorkspaceId,
+    userDoc?.uid,
+    userDoc?.boardOnlyAccess
+  )
 
   const updatePosition = () => {
     if (buttonRef.current) {

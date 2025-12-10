@@ -1,7 +1,7 @@
 // FeedbackDropdown.tsx
 import { Menu } from "@headlessui/react"
 import { useRef, useState } from "react"
-import { MessageCircle } from "lucide-react"
+import { Calendar } from "lucide-react"
 import Portal from "./Portal"
 
 type FeedbackDropdownProps = {
@@ -84,7 +84,7 @@ export default function FeedbackDropdown({ onGetHelpClick, onGiveFeedbackClick }
                       d="M18.364 5.636l-3.536 3.536m0 5.656l3.536 3.536M9.172 9.172L5.636 5.636m3.536 9.192l-3.536 3.536M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-5 0a4 4 0 11-8 0 4 4 0 018 0z"
                     />
                   </svg>
-                  Get Help
+                  Contact Support
                 </button>
               )}
             </Menu.Item>
@@ -131,8 +131,8 @@ export default function FeedbackDropdown({ onGetHelpClick, onGiveFeedbackClick }
                     active ? "bg-indigo-50 text-slate-900" : "text-slate-600"
                   }`}
                 >
-                  <MessageCircle className="w-5 h-5" strokeWidth={1.8} />
-                  Talk to founder
+                  <Calendar className="w-5 h-5" strokeWidth={1.8} />
+                  Book a meeting
                 </button>
               )}
             </Menu.Item>

@@ -9,6 +9,7 @@ import type { SavedFilter } from "~/types/filters"
 import type { ProjectDoc, WorkspaceMemberDoc, StatusDefinition } from "~/utils/db"
 import { DEFAULT_STATUSES } from "~/utils/db"
 import { getTagColor } from "~/utils/tagColors"
+import type { TagWithColor } from "~/types/tags"
 import { useToast } from "~/hooks/useToast"
 import { Pencil, Trash2 } from "lucide-react"
 
@@ -20,7 +21,7 @@ type FilterDialogProps = {
   onEditFilter?: (filter: SavedFilter) => void
   projects: ProjectDoc[]
   members: WorkspaceMemberDoc[]
-  workspaceTags: string[]
+  availableTags: TagWithColor[]
   viewMode?: "team" | "my-tasks"
 }
 
@@ -68,6 +69,8 @@ function getInitials(name: string | undefined, email: string): string {
 
 // Helper to generate consistent color from string
 function getAvatarColor(str: string): string {
+  if (!str) return 'bg-slate-500'  // Fallback for undefined/null
+
   const colors = [
     'bg-rose-500',
     'bg-sky-500',
@@ -94,7 +97,7 @@ export default function FilterDialog({
   onEditFilter,
   projects,
   members,
-  workspaceTags,
+  availableTags,
   viewMode = "team",
 }: FilterDialogProps) {
   const { showToast } = useToast()
@@ -214,6 +217,7 @@ export default function FilterDialog({
     if (state.hasSubtasks !== null) count++
     if (state.hasLinks !== null) count++
     if (state.hasEmails !== null) count++
+    if (state.hasComments !== null) count++
 
     return count
   }
@@ -268,23 +272,46 @@ export default function FilterDialog({
     })
   }, [members, debouncedSearch])
 
-  const getVisibleTags = useMemo(() => {
-    if (!debouncedSearch) return workspaceTags
+  // Separate workspace and project tags for grouped display
+  const { workspaceTags, projectTags } = useMemo(() => {
+    const workspace: TagWithColor[] = []
+    const project: TagWithColor[] = []
+    availableTags.forEach((tag) => {
+      if (tag.scope === "workspace") {
+        workspace.push(tag)
+      } else {
+        project.push(tag)
+      }
+    })
+    return { workspaceTags: workspace, projectTags: project }
+  }, [availableTags])
 
-    return workspaceTags.filter(tag =>
-      matchesSearch(tag, debouncedSearch) || matchesSearch("tag", debouncedSearch) || matchesSearch("tags", debouncedSearch)
+  const getVisibleTags = useMemo(() => {
+    if (!debouncedSearch) return availableTags
+
+    return availableTags.filter(tag =>
+      matchesSearch(tag.name, debouncedSearch) || matchesSearch("tag", debouncedSearch) || matchesSearch("tags", debouncedSearch)
     )
-  }, [workspaceTags, debouncedSearch])
+  }, [availableTags, debouncedSearch])
+
+  // Separate visible tags by scope
+  const visibleWorkspaceTags = useMemo(() => {
+    return getVisibleTags.filter((t) => t.scope === "workspace")
+  }, [getVisibleTags])
+
+  const visibleProjectTags = useMemo(() => {
+    return getVisibleTags.filter((t) => t.scope === "project")
+  }, [getVisibleTags])
 
   const showSavedFiltersSection = savedFiltersControl && (debouncedSearch === "" || getVisibleSavedFilters.length > 0 || matchesSearch("saved filters", debouncedSearch))
   const showQuickFiltersSection = viewMode === "team" && (debouncedSearch === "" || getVisibleQuickFilters.length > 0 || matchesSearch("quick filters", debouncedSearch))
   const showStatusSection = viewMode === "team" && (debouncedSearch === "" || getVisibleStatuses.length > 0 || matchesSearch("status", debouncedSearch))
   const showPrioritySection = debouncedSearch === "" || getVisiblePriorities.length > 0 || matchesSearch("priority", debouncedSearch)
   const showAssigneesSection = viewMode === "team" && members.length > 0 && (debouncedSearch === "" || getVisibleMembers.length > 0 || matchesSearch("assignees", debouncedSearch))
-  const showTagsSection = workspaceTags.length > 0 && (debouncedSearch === "" || getVisibleTags.length > 0 || matchesSearch("tags", debouncedSearch))
+  const showTagsSection = availableTags.length > 0 && (debouncedSearch === "" || getVisibleTags.length > 0 || matchesSearch("tags", debouncedSearch))
   const showColorSection = debouncedSearch === "" || matchesSearch("card colors", debouncedSearch) || matchesSearch("color", debouncedSearch)
   const showDateSection = debouncedSearch === "" || matchesSearch("due date", debouncedSearch) || matchesSearch("date", debouncedSearch)
-  const showAttributesSection = debouncedSearch === "" || matchesSearch("task attributes", debouncedSearch) || matchesSearch("attributes", debouncedSearch) || matchesSearch("has subtasks", debouncedSearch) || matchesSearch("subtasks", debouncedSearch) || matchesSearch("has links", debouncedSearch) || matchesSearch("links", debouncedSearch) || matchesSearch("has emails", debouncedSearch) || matchesSearch("emails", debouncedSearch) || matchesSearch("has", debouncedSearch)
+  const showAttributesSection = debouncedSearch === "" || matchesSearch("task attributes", debouncedSearch) || matchesSearch("attributes", debouncedSearch) || matchesSearch("has subtasks", debouncedSearch) || matchesSearch("subtasks", debouncedSearch) || matchesSearch("has links", debouncedSearch) || matchesSearch("links", debouncedSearch) || matchesSearch("has emails", debouncedSearch) || matchesSearch("emails", debouncedSearch) || matchesSearch("has comments", debouncedSearch) || matchesSearch("comments", debouncedSearch) || matchesSearch("has", debouncedSearch)
 
   const hasAnyResults = showSavedFiltersSection || showQuickFiltersSection || showStatusSection || showPrioritySection || showAssigneesSection || showTagsSection || showColorSection || showDateSection || showAttributesSection
 
@@ -746,6 +773,14 @@ export default function FilterDialog({
                             </svg>
                           )}
                           {member.displayName || member.email}
+                          {member.isBoardOnly && (
+                            <span className={cn(
+                              "text-[9px] px-1.5 py-0.5 rounded font-medium ml-1",
+                              isActive ? "bg-white/20 text-white" : "bg-amber-100 text-amber-700"
+                            )}>
+                              Board
+                            </span>
+                          )}
                         </button>
                       )
                     })}
@@ -761,30 +796,86 @@ export default function FilterDialog({
               <>
                 <div className="section-fade-in" style={{ animationDelay: '0.25s' }}>
                   <h3 className="text-lg font-bold text-slate-900 mb-4">Tags</h3>
-                  <div className="flex flex-wrap gap-2">
-                    {getVisibleTags.map((tag) => {
-                      const isActive = filterControls.filters.tagFilter.includes(tag)
-                      return (
-                        <button
-                          key={tag}
-                          onClick={() => filterControls.toggleTag(tag)}
-                          className={cn(
-                            "filter-pill px-5 py-2.5 rounded-full text-sm font-medium border-2 transition-all cursor-pointer",
-                            isActive
-                              ? "bg-indigo-600 border-indigo-600 text-white shadow-lg shadow-indigo-600/30"
-                              : "bg-white border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50"
-                          )}
-                        >
-                          {isActive && (
-                            <svg className="w-4 h-4 inline mr-1.5 mb-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                            </svg>
-                          )}
-                          {tag}
-                        </button>
-                      )
-                    })}
-                  </div>
+
+                  {/* Workspace Tags */}
+                  {visibleWorkspaceTags.length > 0 && (
+                    <div className="mb-4">
+                      <p className="text-xs font-medium text-slate-500 uppercase tracking-wide mb-2">Workspace</p>
+                      <div className="flex flex-wrap gap-2">
+                        {visibleWorkspaceTags.map((tag) => {
+                          const isActive = filterControls.filters.tagFilter.includes(tag.name)
+                          const color = tag.color
+                          return (
+                            <button
+                              key={`workspace-${tag.name}`}
+                              onClick={() => filterControls.toggleTag(tag.name)}
+                              className={cn(
+                                "filter-pill px-4 py-2 rounded-full text-sm font-medium border-2 transition-all cursor-pointer inline-flex items-center gap-1.5",
+                                isActive && "ring-2 ring-offset-1 scale-105"
+                              )}
+                              style={{
+                                backgroundColor: color.bgHex,
+                                color: color.textHex,
+                                borderColor: isActive ? color.hex : color.borderHex,
+                                ...(isActive && { boxShadow: `0 4px 14px -3px ${color.hex}40`, ringColor: color.hex })
+                              }}
+                            >
+                              <span
+                                className="w-2.5 h-2.5 rounded-full flex-shrink-0"
+                                style={{ backgroundColor: color.hex }}
+                              />
+                              {isActive && (
+                                <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
+                                </svg>
+                              )}
+                              {tag.name}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Project Tags */}
+                  {visibleProjectTags.length > 0 && (
+                    <div>
+                      <p className="text-xs font-medium text-slate-500 uppercase tracking-wide mb-2">Board</p>
+                      <div className="flex flex-wrap gap-2">
+                        {visibleProjectTags.map((tag) => {
+                          const isActive = filterControls.filters.tagFilter.includes(tag.name)
+                          const color = tag.color
+                          return (
+                            <button
+                              key={`project-${tag.name}`}
+                              onClick={() => filterControls.toggleTag(tag.name)}
+                              className={cn(
+                                "filter-pill px-4 py-2 rounded-full text-sm font-medium border-2 transition-all cursor-pointer inline-flex items-center gap-1.5",
+                                isActive && "ring-2 ring-offset-1 scale-105"
+                              )}
+                              style={{
+                                backgroundColor: color.bgHex,
+                                color: color.textHex,
+                                borderColor: isActive ? color.hex : color.borderHex,
+                                ...(isActive && { boxShadow: `0 4px 14px -3px ${color.hex}40`, ringColor: color.hex })
+                              }}
+                            >
+                              <span
+                                className="w-2.5 h-2.5 rounded-full flex-shrink-0"
+                                style={{ backgroundColor: color.hex }}
+                              />
+                              {isActive && (
+                                <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
+                                </svg>
+                              )}
+                              {tag.name}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="h-px bg-gradient-to-r from-transparent via-slate-200 to-transparent" />
@@ -957,6 +1048,26 @@ export default function FilterDialog({
                     </svg>
                   )}
                   Has Emails
+                </button>
+                <button
+                  onClick={() =>
+                    filterControls.setHasComments(
+                      filterControls.filters.hasComments === true ? null : true
+                    )
+                  }
+                  className={cn(
+                    "filter-pill px-5 py-2.5 rounded-full text-sm font-medium border-2 transition-all cursor-pointer",
+                    filterControls.filters.hasComments === true
+                      ? "bg-indigo-600 border-indigo-600 text-white shadow-lg shadow-indigo-600/30"
+                      : "bg-white border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50"
+                  )}
+                >
+                  {filterControls.filters.hasComments === true && (
+                    <svg className="w-4 h-4 inline mr-1.5 mb-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                    </svg>
+                  )}
+                  Has Comments
                 </button>
               </div>
             </div>

@@ -1,8 +1,12 @@
 // src/hooks/useInvite.ts
-// @ts-nocheck
 import { useCallback, useState } from "react"
 import { createInviteInDb } from "~/utils/db"
 import { track } from "~/utils/analytics"
+
+type InviteItem = {
+  email: string
+  role: "member" | "admin"
+}
 
 type PerInviteResult = {
   email: string
@@ -11,16 +15,17 @@ type PerInviteResult = {
   inviteUrl?: string
   emailId?: string | null
   error?: string
+  role?: "member" | "admin"
 }
 
 export type InviteResult = {
   ok: boolean
   sent: number
-  role: string
   results: PerInviteResult[]
   workspaceId?: string
   failed: number
-  error?: string // only used for a global "something failed" message
+  error?: string
+  inviteType?: "workspace" | "board"
 }
 
 export function useInvite() {
@@ -36,8 +41,11 @@ export function useInvite() {
       inviterEmail = null,
       inviterUserId,
       activeProjectId = null,
-      role,
-      items,
+      inviteItems,
+      // New fields for board invites
+      inviteType = "workspace",
+      projectIds,
+      projectNames,
     }: {
       workspaceId: string
       workspaceName?: string | null
@@ -45,16 +53,20 @@ export function useInvite() {
       inviterEmail?: string | null
       inviterUserId: string
       activeProjectId?: string | null
-      role: "member" | "admin" | string
-      items: string[]
+      inviteItems: InviteItem[]
+      // New fields
+      inviteType?: "workspace" | "board"
+      projectIds?: string[]
+      projectNames?: string[]
     }): Promise<InviteResult> => {
       console.log("[useInvite] ⚡ sendInvites START", {
         workspaceId,
         workspaceName,
         inviterName,
         inviterEmail,
-        role,
-        itemCount: items.length,
+        itemCount: inviteItems.length,
+        inviteType,
+        projectIds,
       })
 
       setLoading(true)
@@ -66,10 +78,10 @@ export function useInvite() {
         const invitesToSend: any[] = []
 
         // Step 1: Create all invite docs in Firestore
-        console.log(`[useInvite] Creating ${items.length} invite docs in Firestore...`)
-        for (let i = 0; i < items.length; i++) {
-          const email = items[i]
-          console.log(`[useInvite] 📧 Processing invite ${i + 1}/${items.length} for: ${email}`)
+        console.log(`[useInvite] Creating ${inviteItems.length} invite docs in Firestore...`)
+        for (let i = 0; i < inviteItems.length; i++) {
+          const { email, role } = inviteItems[i]
+          console.log(`[useInvite] 📧 Processing invite ${i + 1}/${inviteItems.length} for: ${email} (${role})`)
 
           try {
             const inviteId = await createInviteInDb({
@@ -81,6 +93,10 @@ export function useInvite() {
               activeProjectId,
               email,
               role,
+              // New fields for board invites
+              inviteType,
+              projectIds: inviteType === "board" ? projectIds : undefined,
+              projectNames: inviteType === "board" ? projectNames : undefined,
             })
             console.log(`[useInvite] ✔ Invite created: ${inviteId}`)
 
@@ -94,6 +110,10 @@ export function useInvite() {
               inviterEmail,
               activeProjectId,
               role,
+              // Include board invite fields for email
+              inviteType,
+              projectIds: inviteType === "board" ? projectIds : undefined,
+              projectNames: inviteType === "board" ? projectNames : undefined,
             })
           } catch (e: any) {
             console.error("[useInvite] ✖ Error creating invite:", {
@@ -101,7 +121,6 @@ export function useInvite() {
               error: e?.message || e,
             })
 
-            // Extract user-friendly error message from validation errors
             let errorMessage = e?.message || "Failed to create invite."
 
             // Parse structured error messages
@@ -120,6 +139,7 @@ export function useInvite() {
             results.push({
               email,
               ok: false,
+              role,
               error: errorMessage,
             })
           }
@@ -140,17 +160,20 @@ export function useInvite() {
             console.log("[useInvite] ← Batch response:", resp)
 
             if (resp?.ok) {
-              // Match results to invites
               invitesToSend.forEach((invite, idx) => {
                 const emailId = resp.data?.[idx]?.id ?? null
                 const error = resp.errors?.find((e: any) => e.index === idx)
+
+                // New web claiming URL format
+                const inviteUrl = `https://polartask.cc/invite?inviteId=${invite.inviteId}`
 
                 if (error) {
                   results.push({
                     email: invite.email,
                     ok: false,
                     inviteId: invite.inviteId,
-                    inviteUrl: `https://mail.google.com/mail/u/#polartask?inviteId=${invite.inviteId}&workspaceId=${workspaceId}&projectId=${invite.activeProjectId || ''}`,
+                    inviteUrl,
+                    role: invite.role,
                     error: error.message || "Failed to send invite email.",
                   })
                   console.warn(`[useInvite] ❌ Invite failed for ${invite.email}`, error.message)
@@ -160,7 +183,8 @@ export function useInvite() {
                     ok: true,
                     inviteId: invite.inviteId,
                     emailId,
-                    inviteUrl: `https://mail.google.com/mail/u/#polartask?inviteId=${invite.inviteId}&workspaceId=${workspaceId}&projectId=${invite.activeProjectId || ''}`,
+                    inviteUrl,
+                    role: invite.role,
                   })
                   console.log(`[useInvite] ✅ Invite success for ${invite.email}`)
                 }
@@ -168,24 +192,27 @@ export function useInvite() {
             } else {
               // All failed
               invitesToSend.forEach((invite) => {
+                const inviteUrl = `https://polartask.cc/invite?inviteId=${invite.inviteId}`
                 results.push({
                   email: invite.email,
                   ok: false,
                   inviteId: invite.inviteId,
-                  inviteUrl: `https://mail.google.com/mail/u/#polartask?inviteId=${invite.inviteId}&workspaceId=${workspaceId}&projectId=${invite.activeProjectId || ''}`,
+                  inviteUrl,
+                  role: invite.role,
                   error: resp?.error || "Failed to send batch.",
                 })
               })
             }
           } catch (e: any) {
             console.error("[useInvite] ✖ Batch send failed:", e?.message || e)
-            // Mark all as failed
             invitesToSend.forEach((invite) => {
+              const inviteUrl = `https://polartask.cc/invite?inviteId=${invite.inviteId}`
               results.push({
                 email: invite.email,
                 ok: false,
                 inviteId: invite.inviteId,
-                inviteUrl: `https://mail.google.com/mail/u/#polartask?inviteId=${invite.inviteId}&workspaceId=${workspaceId}&projectId=${invite.activeProjectId || ''}`,
+                inviteUrl,
+                role: invite.role,
                 error: e?.message || "Failed to send batch.",
               })
             })
@@ -198,24 +225,41 @@ export function useInvite() {
         const summary: InviteResult = {
           ok: sent > 0 && failed === 0,
           sent,
-          role,
           results,
           workspaceId,
           failed,
+          inviteType,
           error: failed > 0 ? "Some invites failed." : undefined,
         }
 
         console.log("[useInvite] 📝 Summary:", summary)
 
-        // Track invite sent analytics
-        if (items.length > 0) {
-          track.inviteSent(
-            items.length,
-            role as 'member' | 'admin',
-            workspaceId,
-            sent,
-            failed
-          )
+        // Track invite sent analytics - count by role
+        if (inviteItems.length > 0) {
+          const memberCount = inviteItems.filter(i => i.role === 'member').length
+          const adminCount = inviteItems.filter(i => i.role === 'admin').length
+
+          // Track members
+          if (memberCount > 0) {
+            track.inviteSent(
+              memberCount,
+              'member',
+              workspaceId,
+              results.filter(r => r.ok && r.role === 'member').length,
+              results.filter(r => !r.ok && r.role === 'member').length
+            )
+          }
+
+          // Track admins
+          if (adminCount > 0) {
+            track.inviteSent(
+              adminCount,
+              'admin',
+              workspaceId,
+              results.filter(r => r.ok && r.role === 'admin').length,
+              results.filter(r => !r.ok && r.role === 'admin').length
+            )
+          }
         }
 
         setResult(summary)
@@ -226,10 +270,10 @@ export function useInvite() {
         const fail: InviteResult = {
           ok: false,
           sent: 0,
-          role,
           results: [],
           workspaceId,
           failed: 0,
+          inviteType,
           error: e?.message || "Unexpected error.",
         }
         setResult(fail)

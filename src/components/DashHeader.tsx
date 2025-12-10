@@ -32,6 +32,8 @@ type DashHeaderProps = {
   onViewModeChange: (mode: "team" | "my-tasks" | "workspace") => void
   layoutMode: "grid" | "list"
   onLayoutModeChange: (mode: "grid" | "list") => void
+  myTasksLayoutMode?: "grid" | "list"
+  onMyTasksLayoutModeChange?: (mode: "grid" | "list") => void
   filterControls: UseTaskFiltersReturn
   totalTaskCount: number
   filteredTaskCount: number
@@ -65,6 +67,8 @@ export default function DashHeader({
   onViewModeChange,
   layoutMode,
   onLayoutModeChange,
+  myTasksLayoutMode,
+  onMyTasksLayoutModeChange,
   filterControls,
   totalTaskCount,
   filteredTaskCount,
@@ -116,10 +120,10 @@ export default function DashHeader({
                 <img
                   src={workspace.logoURL}
                   alt={workspace.name}
-                  className="w-7 h-7 rounded-lg object-cover flex-shrink-0"
+                  className="w-10 h-10 rounded-lg object-cover flex-shrink-0"
                 />
               ) : (
-                <div className="w-7 h-7 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center text-sm font-medium flex-shrink-0">
+                <div className="w-10 h-10 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center text-base font-medium flex-shrink-0">
                   {(workspace?.name || "W").charAt(0).toUpperCase()}
                 </div>
               )}
@@ -134,10 +138,10 @@ export default function DashHeader({
                 <img
                   src={workspace.logoURL}
                   alt={workspace.name}
-                  className="w-7 h-7 rounded-lg object-cover flex-shrink-0"
+                  className="w-10 h-10 rounded-lg object-cover flex-shrink-0"
                 />
               ) : (
-                <div className="w-7 h-7 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center text-sm font-medium flex-shrink-0">
+                <div className="w-10 h-10 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center text-base font-medium flex-shrink-0">
                   {(workspace?.name || "W").charAt(0).toUpperCase()}
                 </div>
               )}
@@ -208,11 +212,17 @@ export default function DashHeader({
             userDoc={userDoc}
             isAdminOrOwner={isAdmin}
           />
-          {/* Layout Switcher - only in team/boards view */}
+          {/* Layout Switcher - for team and my-tasks views */}
           {viewMode === "team" && (
             <LayoutSwitcher
               value={layoutMode}
               onChange={onLayoutModeChange}
+            />
+          )}
+          {viewMode === "my-tasks" && myTasksLayoutMode && onMyTasksLayoutModeChange && (
+            <LayoutSwitcher
+              value={myTasksLayoutMode}
+              onChange={onMyTasksLayoutModeChange}
             />
           )}
         </div>
@@ -336,8 +346,10 @@ function ProjectTabBar({
   isAdmin
 }: ProjectTabBarProps) {
   const scrollContainerRef = useRef<HTMLDivElement>(null)
+  const pillRefs = useRef<Map<string, HTMLButtonElement>>(new Map())
   const [canScrollLeft, setCanScrollLeft] = useState(false)
   const [canScrollRight, setCanScrollRight] = useState(false)
+  const [thumbStyle, setThumbStyle] = useState({ left: 0, width: 0 })
 
   // Check scroll position to update arrow states
   const updateScrollState = () => {

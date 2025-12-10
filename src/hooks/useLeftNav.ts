@@ -1,6 +1,5 @@
 // src/hooks/useLeftNav.ts
 import { POLAR_HASH } from "~/constants/routes"
-import { getInviteContext } from "~/utils/inviteContext"
 import { hasSeenTooltip, markTooltipAsSeen, createTooltip, removeTooltip } from "~/utils/welcomeTooltip"
 
 const ROW_ID = "pt-bear-row"
@@ -458,16 +457,7 @@ function attachClickBehavior(element: HTMLElement) {
     // Dismiss welcome tooltip if present
     await dismissWelcomeTooltip(element)
 
-    const ctx = await getInviteContext()
-    const query =
-      ctx && (ctx.inviteId || ctx.workspaceId)
-        ? `?${new URLSearchParams({
-            ...(ctx.inviteId ? { inviteId: String(ctx.inviteId) } : {}),
-            ...(ctx.workspaceId ? { workspaceId: String(ctx.workspaceId) } : {})
-          }).toString()}`
-        : ""
-    const target = `${POLAR_HASH}${query}`
-    if (location.hash !== target) location.hash = target
+    if (location.hash !== POLAR_HASH) location.hash = POLAR_HASH
     else window.dispatchEvent(new HashChangeEvent("hashchange"))
   })
 }

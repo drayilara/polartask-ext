@@ -24,8 +24,10 @@ export default function FirstTimeUserModal({ open, onClose }: FirstTimeUserModal
 
   const handleDismiss = () => {
     // Set flag in Chrome storage to never show again
-    chrome.storage.local.set({ firstTimeInstall: false })
-    onClose()
+    // Using positive flag (true) is more robust than checking for undefined
+    chrome.storage.local.set({ firstTimeInstallSeen: true }, () => {
+      onClose()
+    })
   }
 
   if (!open) return null

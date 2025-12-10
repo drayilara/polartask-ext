@@ -39,7 +39,7 @@ export default function HierarchicalProjectStatusPills({
   return (
     <div>
       <h3 className="text-sm font-semibold text-slate-900 mb-3">
-        Projects & Status
+        Boards & Status
       </h3>
       <div className="space-y-2">
         {projects.map((project) => {

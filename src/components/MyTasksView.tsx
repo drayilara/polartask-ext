@@ -2,7 +2,6 @@
 import { useState, useMemo, useEffect, useCallback } from "react"
 import { useUser } from "~/hooks/useUser"
 import { useMyTasks } from "~/hooks/useMyTasks"
-import { useProjects } from "~/hooks/useProjects"
 import { useTasks } from "~/hooks/useTasks"
 import { useToast } from "~/hooks/useToast"
 import { useCurrentUserRole } from "~/hooks/useCurrentUserRole"
@@ -13,19 +12,26 @@ import TaskCard from "./TaskCard"
 import CreateTaskDrawer from "./CreateTaskDrawer"
 import ConfirmDialog from "./ConfirmDialog"
 import CompletionToast from "./CompletionToast"
+import MyTasksListView from "./MyTasksListView"
 import { MyRemindersAccordion } from "./MyRemindersAccordion"
-import type { TaskDoc, TaskStatus } from "~/utils/db"
+import type { TaskDoc, TaskStatus, ProjectDoc } from "~/utils/db"
+import type { TagWithColor } from "~/types/tags"
 import type { Reminder } from "~/types/reminders"
 import {
   sendAssignmentNotifications,
   sendTaskCompletionNotifications,
   sendTaskUpdateNotifications,
+  sendDescriptionMentionNotifications,
   detectAssigneeChanges,
-  detectTaskChanges
+  detectTaskChanges,
+  detectNewDescriptionMentions
 } from "~/utils/taskNotifications"
 import { track } from "~/utils/analytics"
-import { updateTask as updateTaskDb, createTask as createTaskDb, DEFAULT_STATUSES, type StatusDefinition } from "~/utils/db"
+import { updateTask as updateTaskDb, createTask as createTaskDb, moveTaskToProject, DEFAULT_STATUSES, type StatusDefinition } from "~/utils/db"
+import { createCommentWithNotifications } from "~/utils/commentNotifications"
 import { db } from "~/utils/firebase"
+import { doc, getDoc } from "firebase/firestore"
+import type { PendingComment, MentionData } from "~/types/comments"
 
 type SectionKey = "all" | "overdue" | "today" | "upcoming" | "later" | "noDate"
 
@@ -92,9 +98,12 @@ type MyTasksViewProps = {
   onTaskCountsChange: (counts: { total: number; filtered: number }) => void
   highlightedTaskId: string | null
   statuses: StatusDefinition[]
-  availableTags: string[]
+  availableTags: TagWithColor[]
   inReadOnlyMode?: boolean
   onTriggerReadOnlyModal?: () => void
+  layoutMode: "grid" | "list"
+  projects: ProjectDoc[]
+  members: Array<{ userId: string; displayName?: string; email?: string; photoURL?: string; customPhotoURL?: string; role?: string }>
 }
 
 export default function MyTasksView({
@@ -104,11 +113,14 @@ export default function MyTasksView({
   statuses,
   availableTags,
   inReadOnlyMode,
-  onTriggerReadOnlyModal
+  onTriggerReadOnlyModal,
+  layoutMode,
+  projects: projectsProp,
+  members
 }: MyTasksViewProps) {
   const { userDoc } = useUser()
   const { showToast } = useToast()
-  const { role: currentUserRole } = useCurrentUserRole(userDoc?.activeWorkspaceId, userDoc?.uid)
+  const { role: currentUserRole } = useCurrentUserRole(userDoc?.activeWorkspaceId, userDoc?.uid, userDoc?.boardOnlyAccess)
   const isAdmin = currentUserRole === "owner" || currentUserRole === "admin"
 
   // Reminders hook and timezone
@@ -122,7 +134,8 @@ export default function MyTasksView({
     userDoc?.activeWorkspaceId,
     userDoc?.uid
   )
-  const { projects } = useProjects(userDoc?.activeWorkspaceId)
+  // Use projects from props (passed from Dashboard)
+  const projects = projectsProp
 
   // V2 State
   const [userSelectedSection, setUserSelectedSection] = useState<SectionKey | null>(null)
@@ -301,12 +314,15 @@ export default function MyTasksView({
   const handleCreateTask = async (data: {
     title: string
     description: string
+    descriptionHtml?: string
+    descriptionMentions?: MentionData[]
     priority: import("~/utils/db").TaskPriority
     status: TaskStatus
     color: string | null
     subtasks: import("~/utils/db").SubtaskDoc[]
     links: import("~/utils/db").LinkDoc[]
     mailAttachments: import("~/utils/db").MailAttachmentDoc[]
+    assets?: import("~/types/comments").FileAttachment[]
     startDate: Date | null
     startTime: string | null
     endDate: Date | null
@@ -314,6 +330,7 @@ export default function MyTasksView({
     assignees: string[]
     tags: string[]
     projectId?: string
+    pendingComments?: PendingComment[]
   }) => {
     if (!userDoc?.uid || !userDoc?.activeWorkspaceId) {
       throw new Error("User not authenticated")
@@ -335,6 +352,8 @@ export default function MyTasksView({
       userId: userDoc.uid,
       title: data.title,
       description: data.description,
+      descriptionHtml: data.descriptionHtml,
+      descriptionMentions: data.descriptionMentions,
       priority: data.priority,
       status: data.status,
       startDate: data.startDate,
@@ -345,8 +364,40 @@ export default function MyTasksView({
       tags: data.tags,
       subtasks: data.subtasks,
       links: data.links,
-      mailAttachments: data.mailAttachments
+      mailAttachments: data.mailAttachments,
+      assets: data.assets
     })
+
+    // Save pending comments if any (with notifications)
+    if (data.pendingComments && data.pendingComments.length > 0 && taskId) {
+      try {
+        // Fetch user data for comment creation
+        const userDocRef = doc(db, "users", userDoc.uid)
+        const userDocSnap = await getDoc(userDocRef)
+        const userData = userDocSnap.exists() ? userDocSnap.data() : null
+        const displayName = userData?.displayName || userDoc.email || "Unknown"
+        const photoURL = userData?.customPhotoURL || userData?.photoURL || ""
+
+        // Save each pending comment with notifications
+        for (const comment of data.pendingComments) {
+          await createCommentWithNotifications(
+            userDoc.activeWorkspaceId,
+            data.projectId,
+            taskId,
+            {
+              content: comment.content,
+              mentions: comment.mentions,
+              createdBy: userDoc.uid,
+              createdByName: displayName,
+              createdByPhoto: photoURL
+            }
+          )
+        }
+      } catch (error) {
+        console.error("Failed to save pending comments:", error)
+        // Don't throw - task was already created, just log the error
+      }
+    }
 
     // Track task creation
     track.taskCreated({
@@ -393,11 +444,29 @@ export default function MyTasksView({
         console.error("Failed to send assignment notifications:", error)
       })
     }
+
+    // Send description mention notifications if there are mentions
+    if (data.descriptionMentions && data.descriptionMentions.length > 0 && data.projectId) {
+      const mentionerName = userDoc.displayName || userDoc.email || "Someone"
+      sendDescriptionMentionNotifications({
+        mentionerName,
+        mentionerUserId: userDoc.uid,
+        mentionedUserIds: data.descriptionMentions.map(m => m.userId),
+        taskId,
+        taskTitle: data.title,
+        projectId: data.projectId,
+        workspaceId: userDoc.activeWorkspaceId,
+      }).catch((error) => {
+        console.error("Failed to send description mention notifications:", error)
+      })
+    }
   }
 
   const handleUpdateTask = async (taskId: string, data: Partial<{
     title: string
     description: string
+    descriptionHtml?: string
+    descriptionMentions?: MentionData[]
     priority: import("~/utils/db").TaskPriority
     status: TaskStatus
     color: string | null
@@ -419,7 +488,7 @@ export default function MyTasksView({
     const projectCompletionIds = getProjectCompletionStatusIds(selectedTask.projectId)
     const isCompletingTask = data.status && projectCompletionIds.includes(data.status) && !projectCompletionIds.includes(selectedTask.status)
 
-    await updateTask(taskId, data)
+    await updateTask(taskId, data, userDoc.uid)
 
     const userName = userDoc.displayName || userDoc.email || "Someone"
     const taskTitle = data.title || selectedTask.title || "Task"
@@ -526,6 +595,28 @@ export default function MyTasksView({
       }).catch((error) => {
         console.error("Failed to send update notifications:", error)
       })
+    }
+
+    // Handle description mention notifications (only for newly mentioned users)
+    if (data.descriptionMentions !== undefined) {
+      const newlyMentionedUserIds = detectNewDescriptionMentions(
+        selectedTask.descriptionMentions,
+        data.descriptionMentions
+      )
+
+      if (newlyMentionedUserIds.length > 0) {
+        sendDescriptionMentionNotifications({
+          mentionerName: userName,
+          mentionerUserId: userDoc.uid,
+          mentionedUserIds: newlyMentionedUserIds,
+          taskId,
+          taskTitle,
+          projectId: selectedTask.projectId,
+          workspaceId: userDoc.activeWorkspaceId,
+        }).catch((error) => {
+          console.error("Failed to send description mention notifications:", error)
+        })
+      }
     }
   }
 
@@ -658,6 +749,40 @@ export default function MyTasksView({
     }
   }
 
+  // Bulk move tasks to another project
+  const handleBulkMove = async (tasks: TaskDoc[], targetProjectId: string) => {
+    if (!userDoc?.activeWorkspaceId) return
+
+    const targetProject = projects.find(p => p.id === targetProjectId)
+    const projectName = targetProject?.name || 'project'
+
+    try {
+      for (const task of tasks) {
+        if (task.projectId !== targetProjectId) {
+          await moveTaskToProject(
+            db,
+            userDoc.activeWorkspaceId,
+            task.projectId,
+            targetProjectId,
+            task.id
+          )
+        }
+      }
+      showToast({
+        type: "success",
+        message: `${tasks.length} task${tasks.length !== 1 ? 's' : ''} moved to ${projectName}`,
+        duration: 3000
+      })
+    } catch (error) {
+      console.error("Failed to move tasks:", error)
+      showToast({
+        type: "error",
+        message: "Failed to move some tasks. Please try again.",
+        duration: 4000
+      })
+    }
+  }
+
   // Get project name for a task
   const getProjectName = (projectId: string) => {
     const project = projects.find(p => p.id === projectId)
@@ -705,6 +830,59 @@ export default function MyTasksView({
       })
     }
   }, [removeReminder, showToast])
+
+  // Handle reschedule (for list view)
+  const handleReschedule = useCallback(async (task: TaskDoc, newDate: Date | null) => {
+    if (!userDoc?.uid || !userDoc?.activeWorkspaceId) return
+
+    // Check read-only mode
+    if (inReadOnlyMode) {
+      onTriggerReadOnlyModal?.()
+      return
+    }
+
+    try {
+      await updateTaskDb(db, task.workspaceId, task.projectId, task.id, {
+        endDate: newDate
+      })
+      showToast({
+        type: "success",
+        message: newDate ? `Rescheduled to ${newDate.toLocaleDateString()}` : "Due date removed",
+        duration: 2000
+      })
+    } catch (error) {
+      console.error("Failed to reschedule task:", error)
+      showToast({
+        type: "error",
+        message: "Failed to reschedule task",
+        duration: 3000
+      })
+    }
+  }, [userDoc?.uid, userDoc?.activeWorkspaceId, inReadOnlyMode, onTriggerReadOnlyModal, showToast])
+
+  // Handle priority change (for list view)
+  const handlePriorityChange = useCallback(async (task: TaskDoc, priority: import("~/utils/db").TaskPriority) => {
+    if (!userDoc?.uid || !userDoc?.activeWorkspaceId) return
+
+    // Check read-only mode
+    if (inReadOnlyMode) {
+      onTriggerReadOnlyModal?.()
+      return
+    }
+
+    try {
+      await updateTaskDb(db, task.workspaceId, task.projectId, task.id, {
+        priority
+      })
+    } catch (error) {
+      console.error("Failed to change priority:", error)
+      showToast({
+        type: "error",
+        message: "Failed to change priority",
+        duration: 3000
+      })
+    }
+  }, [userDoc?.uid, userDoc?.activeWorkspaceId, inReadOnlyMode, onTriggerReadOnlyModal, showToast])
 
   // Compute summary stats
   const summaryStats = useMemo(() => {
@@ -783,89 +961,111 @@ export default function MyTasksView({
         confirmText="Delete"
       />
 
-      {/* 3-Column Layout */}
-      <div className="px-4 pt-4 pb-6 overflow-x-auto overflow-y-hidden flex-1">
-        <div className="max-w-7xl mx-auto min-w-[900px] flex gap-4 h-full">
-          {/* Left Rail: Summary Navigation */}
-          <aside className="block w-[220px] flex-shrink-0 self-start">
-            <nav aria-label="Sections" className="rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
-            <ul className="space-y-1">
-              {sections.map((section) => (
-                <li key={section.key}>
-                  <button
-                    onClick={() => setUserSelectedSection(section.key)}
-                    className={`w-full flex items-center justify-between rounded-xl px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400 transition-colors duration-[120ms] ${
-                      effectiveSelectedSection === section.key
-                        ? "bg-indigo-50 text-indigo-700"
-                        : "text-slate-700 hover:bg-slate-50"
-                    }`}
-                  >
-                    <span>{section.title}</span>
-                    <span className="text-xs text-slate-500">{sectionCounts[section.key]}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </nav>
-          </aside>
-
-          {/* Main Content: Selected Section Only */}
-          <main className="flex-1 min-w-0 overflow-y-auto no-scrollbar">
-            {/* No tasks at all */}
-            {allTasks.length === 0 ? (
-              <div className="text-sm text-slate-500 italic text-center py-12 mb-10">
-                No tasks assigned to you
-              </div>
-            ) : selectedSectionTasks.length === 0 ? (
-              <div className="text-sm text-slate-500 italic mb-10">
-                {selectedSectionInfo.emptyMessage}
-              </div>
-            ) : (
-              <ul className="space-y-2 mb-10">
-                {selectedSectionTasks.map((task) => (
-                  <li key={task.id} className="animate-card-in">
-                    <TaskCard
-                      task={task}
-                      onClick={() => handleTaskClick(task)}
-                      onDelete={handleDeleteTaskClick}
-                      onToggleComplete={taskProjectHasCompletionStates(task.projectId) ? handleToggleComplete : undefined}
-                      projectName={getProjectName(task.projectId)}
-                      highlighted={highlightedTaskId === task.id}
-                      isComplete={isTaskComplete(task)}
-                      inReadOnlyMode={inReadOnlyMode}
-                      onTriggerReadOnlyModal={onTriggerReadOnlyModal}
-                    />
+      {/* List View - Full Width */}
+      {layoutMode === "list" ? (
+        <div className="flex-1 overflow-auto">
+          <MyTasksListView
+            tasks={allTasks}
+            projects={projects}
+            members={members}
+            onTaskClick={handleTaskClick}
+            onDeleteTask={handleDeleteTaskClick}
+            onReschedule={handleReschedule}
+            onPriorityChange={handlePriorityChange}
+            onToggleComplete={handleToggleComplete}
+            onBulkMove={handleBulkMove}
+            highlightedTaskId={highlightedTaskId}
+            inReadOnlyMode={inReadOnlyMode}
+            onTriggerReadOnlyModal={onTriggerReadOnlyModal}
+            availableTags={availableTags}
+          />
+        </div>
+      ) : (
+        /* Grid/Card View - 3-Column Layout */
+        <div className="px-4 pt-4 pb-6 overflow-x-auto overflow-y-hidden flex-1">
+          <div className="max-w-7xl mx-auto min-w-[900px] flex gap-4 h-full">
+            {/* Left Rail: Summary Navigation */}
+            <aside className="block w-[220px] flex-shrink-0 self-start">
+              <nav aria-label="Sections" className="rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
+              <ul className="space-y-1">
+                {sections.map((section) => (
+                  <li key={section.key}>
+                    <button
+                      onClick={() => setUserSelectedSection(section.key)}
+                      className={`w-full flex items-center justify-between rounded-xl px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400 transition-colors duration-[120ms] ${
+                        effectiveSelectedSection === section.key
+                          ? "bg-indigo-50 text-indigo-700"
+                          : "text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      <span>{section.title}</span>
+                      <span className="text-xs text-slate-500">{sectionCounts[section.key]}</span>
+                    </button>
                   </li>
                 ))}
               </ul>
-            )}
-            {/* Spacer for bottom scroll padding */}
-            <div className="h-10 flex-shrink-0" aria-hidden="true" />
-          </main>
+            </nav>
+            </aside>
 
-          {/* Right Rail: Controls + Summary */}
-          <aside className="block w-[260px] flex-shrink-0 self-start">
-          <div className="space-y-3">
-          {/* Controls Card */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm flex items-center justify-between">
-            <button
-              onClick={() => setShowOnlyMine(!showOnlyMine)}
-              className={`inline-flex items-center gap-1.5 rounded-2xl border px-3 py-1.5 text-sm shadow-sm transition-colors duration-[120ms] ${
-                showOnlyMine
-                  ? "bg-indigo-50 text-indigo-700 border-indigo-200"
-                  : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
-              }`}
-            >
-              <span className="size-1.5 rounded-full" style={{ backgroundColor: showOnlyMine ? "#4C63D9" : "#CBD5E1" }} />
-              Only mine
-            </button>
-            <button
-              onClick={handleOpenTaskModal}
-              className="rounded-2xl bg-indigo-600 px-3.5 py-2 text-sm font-medium text-white shadow hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-400 active:scale-[0.98] transition-transform duration-[120ms]"
-            >
-              New Task
-            </button>
-          </div>
+            {/* Main Content - Card View */}
+            <main className="flex-1 min-w-0 overflow-y-auto no-scrollbar">
+              {/* No tasks at all */}
+              {allTasks.length === 0 ? (
+                <div className="text-sm text-slate-500 italic text-center py-12 mb-10">
+                  No tasks assigned to you
+                </div>
+              ) : selectedSectionTasks.length === 0 ? (
+                <div className="text-sm text-slate-500 italic mb-10">
+                  {selectedSectionInfo.emptyMessage}
+                </div>
+              ) : (
+                <ul className="space-y-2 mb-10">
+                  {selectedSectionTasks.map((task) => (
+                    <li key={task.id} className="animate-card-in">
+                      <TaskCard
+                        task={task}
+                        onClick={() => handleTaskClick(task)}
+                        onDelete={handleDeleteTaskClick}
+                        onToggleComplete={taskProjectHasCompletionStates(task.projectId) ? handleToggleComplete : undefined}
+                        projectName={getProjectName(task.projectId)}
+                        highlighted={highlightedTaskId === task.id}
+                        isComplete={isTaskComplete(task)}
+                        inReadOnlyMode={inReadOnlyMode}
+                        onTriggerReadOnlyModal={onTriggerReadOnlyModal}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {/* Spacer for bottom scroll padding */}
+              <div className="h-10 flex-shrink-0" aria-hidden="true" />
+            </main>
+
+            {/* Right Rail: Controls + Summary */}
+            <aside className="block w-[260px] flex-shrink-0 self-start">
+            <div className="space-y-3">
+            {/* Controls Card */}
+            <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm flex items-center gap-3">
+              {/* Only Mine Toggle */}
+              <button
+                onClick={() => setShowOnlyMine(!showOnlyMine)}
+                className={`inline-flex items-center gap-1.5 rounded-2xl border px-3 py-1.5 text-sm shadow-sm transition-colors duration-[120ms] ${
+                  showOnlyMine
+                    ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                    : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+                }`}
+              >
+                <span className="size-1.5 rounded-full" style={{ backgroundColor: showOnlyMine ? "#4C63D9" : "#CBD5E1" }} />
+                Only mine
+              </button>
+              {/* New Task Button */}
+              <button
+                onClick={handleOpenTaskModal}
+                className="flex-1 rounded-2xl bg-indigo-600 px-3.5 py-2 text-sm font-medium text-white shadow hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-400 active:scale-[0.98] transition-transform duration-[120ms]"
+              >
+                New Task
+              </button>
+            </div>
 
           {/* Summary Stats Card */}
           <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
@@ -894,8 +1094,9 @@ export default function MyTasksView({
           )}
           </div>
           </aside>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Completion toast - shown when reminders are cleared on task completion */}
       {completionToast && (

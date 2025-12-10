@@ -268,6 +268,34 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       })()
       return true
 
+    case "SEND_DESCRIPTION_MENTION_NOTIFICATION":
+      console.log("[BG] SEND_DESCRIPTION_MENTION_NOTIFICATION message received:", msg.payload)
+
+      ;(async () => {
+        try {
+          const response = await fetch(`${API_BASE_URL}/api/emails/send-description-mention-notification`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(msg.payload)
+          })
+
+          const data = await response.json()
+
+          if (!response.ok) {
+            console.error("[BG] API error:", data)
+            sendResponse({ ok: false, error: data?.error || 'Failed to send description mention notification' })
+            return
+          }
+
+          console.log("[BG] Description mention notification sent successfully:", data)
+          sendResponse(data)
+        } catch (e: any) {
+          console.error("[BG] SEND_DESCRIPTION_MENTION_NOTIFICATION failed:", e?.message || e)
+          sendResponse({ ok: false, error: e?.message || "Failed to send description mention notification" })
+        }
+      })()
+      return true
+
     case "SYNC_SUBSCRIPTION_QUANTITY":
       console.log("[BG] SYNC_SUBSCRIPTION_QUANTITY message received:", msg.payload)
 
@@ -296,6 +324,75 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       })()
       return true
 
+    case "CHECK_TRIAL":
+      ;(async () => {
+        try {
+          const response = await fetch(
+            `${API_BASE_URL}/api/workspace/check-trial?workspaceId=${msg.payload.workspaceId}`
+          )
+          const data = await response.json()
+          sendResponse({ ok: response.ok, ...data })
+        } catch (e: any) {
+          sendResponse({ ok: false, error: e?.message })
+        }
+      })()
+      return true
+
+    case "UPDATE_UNINSTALL_URL":
+      ;(async () => {
+        try {
+          const { uid, email, displayName, workspaceId, workspaceName, role } = msg.payload
+          const params = new URLSearchParams()
+          if (uid) params.set('uid', uid)
+          if (email) params.set('email', email)
+          if (displayName) params.set('name', displayName)
+          if (workspaceId) params.set('wsId', workspaceId)
+          if (workspaceName) params.set('wsName', workspaceName)
+          if (role) params.set('role', role)
+
+          // Uses API_BASE_URL which is environment-aware (localhost:3000 or polartask.cc)
+          const uninstallUrl = `${API_BASE_URL}/uninstall?${params.toString()}`
+          await chrome.runtime.setUninstallURL(uninstallUrl)
+          console.log("[BG] Uninstall URL updated:", uninstallUrl)
+          sendResponse({ ok: true })
+        } catch (e: any) {
+          console.error("[BG] UPDATE_UNINSTALL_URL failed:", e?.message)
+          sendResponse({ ok: false, error: e?.message })
+        }
+      })()
+      return true
+
+    case "REPORT_SETUP_FAILURE":
+      console.log("[BG] REPORT_SETUP_FAILURE message received:", msg.payload)
+
+      ;(async () => {
+        try {
+          const response = await fetch(`${API_BASE_URL}/api/setup-failure`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              ...msg.payload,
+              timestamp: msg.payload.timestamp || new Date().toISOString()
+            })
+          })
+
+          const data = await response.json()
+
+          if (!response.ok) {
+            console.error("[BG] API error:", data)
+            sendResponse({ ok: false, error: data?.error || 'Failed to report setup failure' })
+            return
+          }
+
+          console.log("[BG] Setup failure reported successfully")
+          sendResponse({ ok: true })
+        } catch (e: any) {
+          console.error("[BG] REPORT_SETUP_FAILURE failed:", e?.message || e)
+          sendResponse({ ok: false, error: e?.message || "Failed to report setup failure" })
+        }
+      })()
+      return true
+
     default:
       return false
   }
@@ -307,8 +404,8 @@ chrome.runtime.onInstalled.addListener((details) => {
   if (details.reason === "install") {
     console.log("[BG] First-time install detected, opening PolarTask in Gmail")
 
-    // Note: We don't set firstTimeInstall flag here. The absence of the flag (undefined)
-    // indicates a first-time user. The flag is set to false when user dismisses the modal.
+    // Note: We don't set firstTimeInstallSeen flag here. The modal sets it to true
+    // when the user dismisses it, ensuring it only shows once per installation.
 
     // Open Gmail with query param (Gmail strips hash during init, so we use query param
     // and let content script navigate to #polartask after Gmail loads)

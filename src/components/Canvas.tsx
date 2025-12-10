@@ -3,7 +3,6 @@
 import React, { useEffect, useRef, useState } from "react"
 import WelcomeScreen from "./Welcome"
 import { useAuth } from "../hooks/useAuth"
-import { InviteFailurePanel } from "./InviteFailureScreens"
 import DashboardWrapper from "./Dashboard"
 import {useUser} from "~/hooks/useUser"
 import { useTimezoneSync } from "~/hooks/useTimezoneSync"
@@ -13,21 +12,10 @@ import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
 import { useCurrentUserRole } from "~/hooks/useCurrentUserRole"
 import { initAnalytics, identifyUser, setUserProperties, track, resetAnalytics } from "~/utils/analytics"
 import { PortalProvider } from "~/context/PortalContext"
-import EmailMismatchModal from "./EmailMismatchModal"
-import TrialExpiredModal from "./TrialExpiredModal"
 import ExpiredTrialModal from "./ExpiredTrialModal"
-import { readPolarParamsFromLocation } from "~/utils/readPolarUrl"
 import { isExpiredTrial } from "~/utils/planLimits"
 
 type Props = { canvasRef: React.RefObject<HTMLDivElement> }
-
-type MismatchNotice = {
-  code: "INVITE_EMAIL_MISMATCH"
-  expectedEmail?: string | null
-  inviterEmail?: string | null
-  message?: string | null
-  at?: number
-}
 
 export default function Canvas({ canvasRef }: Props) {
   const {
@@ -35,10 +23,7 @@ export default function Canvas({ canvasRef }: Props) {
     loading,
     error,
     signIn,
-    softLogOut,
-    hardLogOut,
-    inviteFailures,
-    clearInviteFailures
+    signOutUser
   } = useAuth()
 
   const {userDoc} = useUser()
@@ -49,12 +34,9 @@ export default function Canvas({ canvasRef }: Props) {
   const { workspace } = useWorkspace(userDoc?.activeWorkspaceId)
   const { projects } = useProjects(userDoc?.activeWorkspaceId)
   const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
-  const { role } = useCurrentUserRole(userDoc?.activeWorkspaceId, userDoc?.uid)
+  const { role } = useCurrentUserRole(userDoc?.activeWorkspaceId, userDoc?.uid, userDoc?.boardOnlyAccess)
 
   console.log("userDoc: ", userDoc)
-
-  const failure = inviteFailures[0] || null
-  const [mismatchNotice, setMismatchNotice] = useState<MismatchNotice | null>(null)
 
   // Check if trial/subscription expired (read-only mode)
   const inExpiredState = workspace && isExpiredTrial(workspace)
@@ -68,15 +50,6 @@ export default function Canvas({ canvasRef }: Props) {
       setHasShownExpiredModal(true)
     }
   }, [inExpiredState, hasShownExpiredModal])
-
-  // Email mismatch modal state (for invite errors)
-  const [mismatchModalOpen, setMismatchModalOpen] = useState(false)
-  const [inviteParams, setInviteParams] = useState<{
-    inviteId: string | null
-    workspaceId: string | null
-    email: string | null
-    workspaceName: string | null
-  }>({ inviteId: null, workspaceId: null, email: null, workspaceName: null })
 
   // Initialize analytics when component mounts
   useEffect(() => {
@@ -210,42 +183,6 @@ export default function Canvas({ canvasRef }: Props) {
     }
   }, [user, userDoc])
 
-  // Auto-logout on email mismatch, but leave a friendly breadcrumb
-  useEffect(() => {
-    if (user && failure?.code === "INVITE_EMAIL_MISMATCH") {
-      setMismatchNotice({
-        code: "INVITE_EMAIL_MISMATCH",
-        expectedEmail: failure.expectedEmail ?? null,
-        inviterEmail: failure.inviterEmail ?? null,
-        message: failure.message || "This invite was sent to a different Google account.",
-        at: Date.now()
-      })
-      softLogOut()
-    }
-  }, [user, failure, softLogOut])
-
-  // Check for email mismatch when user is authenticated with invite params
-  // Note: Actual invite claiming is handled automatically by useAuth
-  useEffect(() => {
-    if (user && !failure) {
-      const params = readPolarParamsFromLocation()
-
-      if (params.inviteId && params.workspaceId && params.email && params.workspaceName) {
-        setInviteParams(params)
-
-        // Show email mismatch modal if logged-in email doesn't match invite email
-        if (user.email?.toLowerCase() !== params.email.toLowerCase()) {
-          setMismatchModalOpen(true)
-        }
-      }
-    }
-  }, [user, failure])
-
-  const handleSignIn = () => {
-    setMismatchNotice(null)
-    signIn()
-  }
-
   return (
     <PortalProvider>
       <div
@@ -254,96 +191,34 @@ export default function Canvas({ canvasRef }: Props) {
       >
         <div className="flex items-center justify-center w-full h-full">
           {loading ? (
-            <div className="text-gray-500 text-sm">Loading…</div>
+            <div className="text-gray-500 text-sm">Loading...</div>
           ) : error ? (
             <div className="max-w-lg w-full rounded-md border border-red-200 bg-red-50 text-red-800 text-sm px-4 py-3">
               {error}
             </div>
           ) : user ? (
-            failure ? (
-              // Panel no longer takes `actions`; it reads failure only.
-              <InviteFailurePanel
-                failure={failure}
-                expectedEmail={failure.expectedEmail ?? undefined}
+            <>
+              <DashboardWrapper
+                inReadOnlyMode={inExpiredState}
+                onTriggerReadOnlyModal={() => setShowExpiredTrialModal(true)}
               />
-            ) : (
-              <>
-                <DashboardWrapper
-                  inReadOnlyMode={inExpiredState}
-                  onTriggerReadOnlyModal={() => setShowExpiredTrialModal(true)}
+              {showExpiredTrialModal && inExpiredState && (
+                <ExpiredTrialModal
+                  open={showExpiredTrialModal}
+                  onClose={() => setShowExpiredTrialModal(false)}
+                  workspace={workspace}
+                  userId={userDoc?.uid}
+                  userEmail={userDoc?.email}
+                  userRole={role}
+                  members={members}
                 />
-                {showExpiredTrialModal && inExpiredState && (
-                  <ExpiredTrialModal
-                    open={showExpiredTrialModal}
-                    onClose={() => setShowExpiredTrialModal(false)}
-                    workspace={workspace}
-                    userId={userDoc?.uid}
-                    userEmail={userDoc?.email}
-                    userRole={role}
-                  />
-                )}
-              </>
-            )
-          ) : (
-            <div className="flex flex-col items-center justify-center w-full h-full">
-              {mismatchNotice?.code === "INVITE_EMAIL_MISMATCH" && (
-                <div className="max-w-lg w-full mb-6 rounded-md border border-amber-200 bg-amber-50 text-amber-900 text-sm px-4 py-3">
-                  <div className="font-semibold mb-1">
-                    This invite was sent to a different Google account.
-                  </div>
-                  {mismatchNotice.expectedEmail ? (
-                    <div>
-                      Please sign in with:&nbsp;
-                      <span className="font-medium">
-                        {mismatchNotice.expectedEmail}
-                      </span>
-                    </div>
-                  ) : (
-                    <div>Please sign in with the invited account.</div>
-                  )}
-                  {mismatchNotice.inviterEmail && (
-                    <div className="mt-1 text-xs text-amber-800">
-                      Invited by: {mismatchNotice.inviterEmail}
-                    </div>
-                  )}
-                  <div className="mt-3">
-                    <button
-                      onClick={handleSignIn}
-                      className="px-4 py-2 rounded-md bg-blue-600 text-white text-sm font-medium hover:bg-blue-700"
-                    >
-                      Sign in with invited account
-                    </button>
-                    <button
-                      onClick={() => {
-                        setMismatchNotice(null)
-                      }}
-                      className="ml-2 px-3 py-2 rounded-md text-sm text-gray-600 hover:text-gray-900"
-                    >
-                      Dismiss
-                    </button>
-                  </div>
-                </div>
               )}
-
-              {!mismatchNotice && <WelcomeScreen onSignIn={handleSignIn} />}
-            </div>
+            </>
+          ) : (
+            <WelcomeScreen onSignIn={signIn} />
           )}
         </div>
       </div>
-
-      {/* Email mismatch modal for invite errors */}
-      {user && inviteParams.inviteId && inviteParams.workspaceId && inviteParams.email && inviteParams.workspaceName && (
-        <EmailMismatchModal
-          open={mismatchModalOpen}
-          onClose={() => setMismatchModalOpen(false)}
-          workspaceName={inviteParams.workspaceName}
-          expectedEmail={inviteParams.email}
-          currentEmail={user.email || ""}
-          inviteId={inviteParams.inviteId}
-          workspaceId={inviteParams.workspaceId}
-          onSignOut={softLogOut}
-        />
-      )}
     </PortalProvider>
   )
 }

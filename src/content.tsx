@@ -7,11 +7,9 @@ import { useLeftNav } from "~/hooks/useLeftNav"
 import { useRef, useCallback, useState } from "react"
 import cssText from "data-text:~style.css"
 import { useDynamicTitle } from "~/hooks/useDynamicTitle"
-import { useCaptureInvite } from "~/hooks/useInviteCapture"
 import { useGmailCapture } from "~/hooks/useGmailCapture"
 import { useAuth } from "~/hooks/useAuth"
 import { useFirstTimeInstallRedirect } from "~/hooks/useFirstTimeInstallRedirect"
-import { useInviteRedirect } from "~/hooks/useInviteRedirect"
 import { AppProvider } from "~/context/AppContext"
 import { ToastProvider } from "~/context/ToastContext"
 import ToastContainer from "~/components/Toast"
@@ -63,7 +61,7 @@ export default function Main() {
   const { userDoc } = useUser()
   const { workspace } = useWorkspace(userDoc?.activeWorkspaceId)
   const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
-  const { role } = useCurrentUserRole(userDoc?.activeWorkspaceId, userDoc?.uid)
+  const { role } = useCurrentUserRole(userDoc?.activeWorkspaceId, userDoc?.uid, userDoc?.boardOnlyAccess)
 
   // Check if user is in expired/read-only mode
   const inExpiredState = workspace && isExpiredTrial(workspace)
@@ -86,10 +84,8 @@ export default function Main() {
   // Call all hooks unconditionally (React Rules of Hooks)
   useLeftNav()
   useDynamicTitle()
-  useCaptureInvite()
   useGmailCapture(handleCaptureEmail, isAuthenticated)
   useFirstTimeInstallRedirect()
-  useInviteRedirect()
 
   if (FEATURE_HASH_ROUTING) {
     return (

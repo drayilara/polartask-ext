@@ -96,7 +96,7 @@ export function MentionInput({
         onKeyDown={handleKeyDown}
         placeholder={placeholder}
         disabled={disabled}
-        className={`${className} w-full resize-none ${
+        className={`${className} w-full resize-none overflow-hidden ${
           disabled ? "opacity-50 cursor-not-allowed" : ""
         }`}
         style={{

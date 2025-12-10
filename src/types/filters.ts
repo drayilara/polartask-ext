@@ -48,6 +48,7 @@ export type TaskFilterState = {
   hasSubtasks: boolean | null // null = any, true = has, false = doesn't have
   hasLinks: boolean | null
   hasEmails: boolean | null
+  hasComments: boolean | null
 }
 
 export const defaultFilterState: TaskFilterState = {
@@ -65,7 +66,8 @@ export const defaultFilterState: TaskFilterState = {
   filterMode: "legacy",
   hasSubtasks: null,
   hasLinks: null,
-  hasEmails: null
+  hasEmails: null,
+  hasComments: null
 }
 
 export type SavedFilter = {

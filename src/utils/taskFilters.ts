@@ -207,13 +207,14 @@ export function filterByDueDate(
 }
 
 /**
- * Filter by boolean properties (has subtasks, links, emails)
+ * Filter by boolean properties (has subtasks, links, emails, comments)
  */
 export function filterByBooleanProps(
   tasks: TaskDoc[],
   hasSubtasks: boolean | null,
   hasLinks: boolean | null,
-  hasEmails: boolean | null
+  hasEmails: boolean | null,
+  hasComments: boolean | null
 ): TaskDoc[] {
   let filtered = tasks
 
@@ -230,6 +231,14 @@ export function filterByBooleanProps(
   if (hasEmails !== null) {
     filtered = filtered.filter((task) =>
       hasEmails ? task.mailAttachments.length > 0 : task.mailAttachments.length === 0
+    )
+  }
+
+  if (hasComments !== null) {
+    filtered = filtered.filter((task) =>
+      hasComments
+        ? (task.commentCount ?? 0) > 0
+        : (task.commentCount ?? 0) === 0
     )
   }
 
@@ -300,7 +309,7 @@ export function applyAllFilters(
   }
 
   // Apply boolean filters
-  filtered = filterByBooleanProps(filtered, filters.hasSubtasks, filters.hasLinks, filters.hasEmails)
+  filtered = filterByBooleanProps(filtered, filters.hasSubtasks, filters.hasLinks, filters.hasEmails, filters.hasComments)
 
   return filtered
 }
@@ -332,6 +341,7 @@ export function countActiveFilters(filters: TaskFilterState): number {
   if (filters.hasSubtasks !== null) count++
   if (filters.hasLinks !== null) count++
   if (filters.hasEmails !== null) count++
+  if (filters.hasComments !== null) count++
 
   return count
 }

@@ -1,49 +1,31 @@
 import { useState, useEffect } from "react"
+import { Inbox, Sparkles, Users, Puzzle } from "lucide-react"
 import GetHelpModal from "./GetHelpModal"
 import FirstTimeUserModal from "./FirstTimeUserModal"
 import { ToastProvider } from "~/context/ToastContext"
 import ToastContainer from "./Toast"
 import { track } from "~/utils/analytics"
-import { getInviteContext } from "~/utils/inviteContext"
+import logoUrl from "url:~/assets/logo.png"
 
 export default function WelcomeScreen({ onSignIn }) {
   const [helpModalOpen, setHelpModalOpen] = useState(false)
   const [showFirstTimeModal, setShowFirstTimeModal] = useState(false)
-  const [inviteParams, setInviteParams] = useState<{
-    email: string | null
-    workspaceName: string | null
-  }>({ email: null, workspaceName: null })
 
   // Check if this is first-time install
-  // If firstTimeInstall is undefined, user has never seen the modal before
-  // Once dismissed, it's set to false and persists forever
+  // If firstTimeInstallSeen is not true, user has never dismissed the modal
+  // Once dismissed, it's set to true and persists forever
   useEffect(() => {
-    chrome.storage.local.get("firstTimeInstall", (result) => {
-      if (result.firstTimeInstall === undefined) {
+    chrome.storage.local.get("firstTimeInstallSeen", (result) => {
+      if (result.firstTimeInstallSeen !== true) {
         setShowFirstTimeModal(true)
       }
     })
-  }, [])
-
-  useEffect(() => {
-    async function loadInviteParams() {
-      const ctx = await getInviteContext()
-      if (ctx) {
-        setInviteParams({
-          email: ctx.email || null,
-          workspaceName: ctx.workspaceName || null
-        })
-      }
-    }
-    loadInviteParams()
   }, [])
 
   const handleSignIn = () => {
     track.userLoggedIn()
     onSignIn()
   }
-
-  const hasInvite = inviteParams.email && inviteParams.workspaceName
 
   return (
     <ToastProvider>
@@ -54,35 +36,28 @@ export default function WelcomeScreen({ onSignIn }) {
         {/* Content container */}
         <div className="mx-auto max-w-5xl px-4 animate-fade-in">
           <div className="mx-auto max-w-2xl text-center">
+            {/* Logo */}
+            <div className="flex justify-center mb-4">
+              <img src={logoUrl} alt="PolarTask" className="w-12 h-12" />
+            </div>
+
             <h1 className="text-3xl md:text-4xl font-extrabold tracking-tight text-slate-900">
               Welcome to <span className="text-slate-900">PolarTask</span>
             </h1>
-            <p className="mt-4 text-slate-600 md:text-lg">
-              Manage your tasks right inside Gmail. Stay organized and get more done with a simple, powerful interface.
+            <p className="mt-4 text-slate-600 md:text-lg max-w-md mx-auto">
+              Run your <span className="font-semibold italic text-slate-700">emails</span>, <span className="font-semibold italic text-slate-700">team</span>, and <span className="font-semibold italic text-slate-700">projects</span> in one simple, powerful interface, right here in Gmail
             </p>
 
             {/* Primary CTA */}
             <div className="mt-10 flex flex-col items-center gap-4">
-              {hasInvite && (
-                <p className="text-sm text-slate-700 mb-2">
-                  You've been invited to join <span className="font-semibold text-slate-900">{inviteParams.workspaceName}</span>
-                </p>
-              )}
               <button
                 type="button"
                 onClick={handleSignIn}
                 className="inline-flex items-center gap-3 rounded-2xl bg-indigo-600 px-5 py-3 text-white font-medium shadow-lg shadow-indigo-600/20 hover:bg-indigo-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-indigo-400 active:scale-[0.98] transition-all"
-                aria-label={hasInvite ? `Join ${inviteParams.workspaceName} as ${inviteParams.email}` : "Sign in with Google"}
+                aria-label="Sign in with Google"
               >
                 <GoogleG />
-                {hasInvite ? (
-                  <span className="flex flex-col items-start gap-0.5">
-                    <span className="text-xs opacity-90">Join {inviteParams.workspaceName} as</span>
-                    <span className="font-semibold">{inviteParams.email}</span>
-                  </span>
-                ) : (
-                  "Sign in with Google"
-                )}
+                Sign in with Google
               </button>
 
               {/* Help link per spec: underline + brand color */}
@@ -108,17 +83,21 @@ export default function WelcomeScreen({ onSignIn }) {
             </div>
 
             {/* Feature highlights */}
-            <div className="mt-16 flex items-center justify-center gap-3">
+            <div className="mt-16 flex flex-wrap items-center justify-center gap-3">
               <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-slate-200 bg-white/80 backdrop-blur-sm">
-                <BoltIcon />
-                <span className="text-sm text-slate-700 font-medium">Quick capture</span>
+                <Inbox className="w-4 h-4 text-indigo-600" />
+                <span className="text-sm text-slate-700 font-medium">Shared inbox</span>
               </div>
               <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-slate-200 bg-white/80 backdrop-blur-sm">
-                <KanbanIcon />
-                <span className="text-sm text-slate-700 font-medium">Kanban view</span>
+                <Sparkles className="w-4 h-4 text-indigo-600" />
+                <span className="text-sm text-slate-700 font-medium">Email assistance</span>
               </div>
               <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-slate-200 bg-white/80 backdrop-blur-sm">
-                <CogPairIcon />
+                <Users className="w-4 h-4 text-indigo-600" />
+                <span className="text-sm text-slate-700 font-medium">Project and team management</span>
+              </div>
+              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-slate-200 bg-white/80 backdrop-blur-sm">
+                <Puzzle className="w-4 h-4 text-indigo-600" />
                 <span className="text-sm text-slate-700 font-medium">Fully integrated</span>
               </div>
             </div>
@@ -154,49 +133,3 @@ function GoogleG({ size = 18 }) {
   )
 }
 
-function BoltIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" className="text-indigo-600">
-      <path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z" fill="currentColor" />
-    </svg>
-  )
-}
-
-function KanbanIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" className="text-indigo-600">
-      <rect x="3" y="4" width="5" height="16" rx="1.5" fill="currentColor" opacity=".9" />
-      <rect x="10" y="4" width="5" height="10" rx="1.5" fill="currentColor" opacity=".6" />
-      <rect x="17" y="4" width="4" height="13" rx="1.5" fill="currentColor" opacity=".3" />
-    </svg>
-  )
-}
-
-function CogPairIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" className="text-indigo-600">
-      <g stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-        {/* Gear A */}
-        <circle cx="9" cy="9" r="2.6"/>
-        <path d="M9 5.6V4.2"/>
-        <path d="M12.4 9h1.4"/>
-        <path d="M9 12.4v1.4"/>
-        <path d="M5.6 9H4.2"/>
-        <path d="M7.2 6.8l-1-1"/>
-        <path d="M10.8 6.8l1-1"/>
-        <path d="M7.2 11.2l-1 1"/>
-        <path d="M10.8 11.2l1 1"/>
-        {/* Gear B */}
-        <circle cx="15.5" cy="14.5" r="2.6"/>
-        <path d="M15.5 11.1v-1.4"/>
-        <path d="M18.9 14.5h1.4"/>
-        <path d="M15.5 17.9v1.4"/>
-        <path d="M12.1 14.5h-1.4"/>
-        <path d="M13.7 12.3l-1-1"/>
-        <path d="M17.3 12.3l1-1"/>
-        <path d="M13.7 16.7l-1 1"/>
-        <path d="M17.3 16.7l1 1"/>
-      </g>
-    </svg>
-  )
-}

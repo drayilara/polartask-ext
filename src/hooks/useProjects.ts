@@ -1,5 +1,5 @@
 // src/hooks/useProjects.ts
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import {
   collection,
   onSnapshot,
@@ -15,21 +15,39 @@ import {
   deleteProject as deleteProjectDb,
   type ProjectDoc
 } from "~/utils/db"
+import type { BoardOnlyAccess } from "~/hooks/useUser"
 
 export type UseProjectsReturn = {
   projects: ProjectDoc[]
   loading: boolean
   error: string | null
+  isBoardOnlyUser: boolean
   createProject: (workspaceId: string, userId: string, name: string) => Promise<string>
   setActiveProject: (workspaceId: string, userId: string, projectId: string) => Promise<void>
   updateProject: (workspaceId: string, projectId: string, updates: { name?: string }) => Promise<void>
   deleteProject: (workspaceId: string, projectId: string) => Promise<void>
 }
 
-export function useProjects(workspaceId: string | null | undefined): UseProjectsReturn {
+export function useProjects(
+  workspaceId: string | null | undefined,
+  boardOnlyAccess?: BoardOnlyAccess[]
+): UseProjectsReturn {
   const [projects, setProjects] = useState<ProjectDoc[]>([])
   const [loading, setLoading] = useState<boolean>(!!workspaceId)
   const [error, setError] = useState<string | null>(null)
+
+  // Compute allowed project IDs for board-only users
+  const allowedProjectIds = useMemo(() => {
+    if (!boardOnlyAccess || boardOnlyAccess.length === 0 || !workspaceId) {
+      return null // null means no filtering (full access)
+    }
+    return boardOnlyAccess
+      .filter(b => b.workspaceId === workspaceId)
+      .map(b => b.projectId)
+  }, [boardOnlyAccess, workspaceId])
+
+  // Whether user is board-only for this workspace
+  const isBoardOnlyUser = allowedProjectIds !== null && allowedProjectIds.length > 0
 
   useEffect(() => {
     if (!workspaceId) {
@@ -50,10 +68,16 @@ export function useProjects(workspaceId: string | null | undefined): UseProjects
       unsub = onSnapshot(
         q,
         (snapshot) => {
-          const projectsData = snapshot.docs.map((doc) => ({
+          let projectsData = snapshot.docs.map((doc) => ({
             id: doc.id,
             ...doc.data()
           })) as ProjectDoc[]
+
+          // Filter for board-only users
+          if (allowedProjectIds !== null) {
+            projectsData = projectsData.filter(p => allowedProjectIds.includes(p.id))
+          }
+
           setProjects(projectsData)
           setLoading(false)
         },
@@ -70,7 +94,7 @@ export function useProjects(workspaceId: string | null | undefined): UseProjects
     return () => {
       if (unsub) unsub()
     }
-  }, [workspaceId])
+  }, [workspaceId, allowedProjectIds])
 
   const createProject = useCallback(
     async (workspaceId: string, userId: string, name: string): Promise<string> => {
@@ -125,6 +149,7 @@ export function useProjects(workspaceId: string | null | undefined): UseProjects
     projects,
     loading,
     error,
+    isBoardOnlyUser,
     createProject,
     setActiveProject,
     updateProject,

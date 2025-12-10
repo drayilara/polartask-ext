@@ -5,6 +5,8 @@ import { useUser } from "~/hooks/useUser"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
 import { useImageUpload } from "~/hooks/useImageUpload"
 import { useToast } from "~/hooks/useToast"
+import { Plus, Check, Pencil, Trash2 } from "lucide-react"
+import type { WorkspaceWithRole } from "~/hooks/useWorkspaces"
 
 // Get all IANA timezones
 const getAllTimezones = (): string[] => {
@@ -21,7 +23,23 @@ const getAllTimezones = (): string[] => {
   }
 }
 
-export default function AccountSection() {
+type AccountSectionProps = {
+  workspaces: WorkspaceWithRole[]
+  activeWorkspaceId: string | null
+  onWorkspaceChange: (workspaceId: string) => void
+  onAddWorkspace: () => void
+  onEditWorkspace: (workspace: { id: string; name: string }) => void
+  onDeleteWorkspace: (workspace: { id: string; name: string }) => void
+}
+
+export default function AccountSection({
+  workspaces,
+  activeWorkspaceId,
+  onWorkspaceChange,
+  onAddWorkspace,
+  onEditWorkspace,
+  onDeleteWorkspace
+}: AccountSectionProps) {
   const { userDoc } = useUser()
   const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
   const { upload, uploading } = useImageUpload()
@@ -458,6 +476,128 @@ export default function AccountSection() {
         </div>
         <p className="mt-1 text-xs text-slate-500 ml-6">
           Used for sending task reminders at 8 AM your local time
+        </p>
+      </div>
+
+      {/* Workspaces Section */}
+      <div className="mt-6 pt-6 border-t border-slate-200">
+        <div className="flex items-center justify-between mb-4">
+          <div className="flex items-center gap-2">
+            <svg className="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.6}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
+            </svg>
+            <span className="text-sm font-medium text-slate-700">Workspaces</span>
+          </div>
+          <button
+            onClick={onAddWorkspace}
+            className="flex items-center gap-1.5 text-sm text-indigo-600 hover:text-indigo-500 font-medium transition-colors"
+            style={{
+              transitionDuration: "var(--motion-d1)",
+              transitionTimingFunction: "var(--ease-standard)"
+            }}
+          >
+            <Plus className="w-4 h-4" />
+            <span>Create</span>
+          </button>
+        </div>
+
+        {/* Workspace List */}
+        <div className="space-y-2">
+          {workspaces.map((workspace) => {
+            const isActive = workspace.id === activeWorkspaceId
+            const isOwner = workspace.role === "owner"
+            const isAdmin = workspace.role === "admin"
+            const canEdit = isOwner || isAdmin  // Owner or Admin can edit
+            const canDelete = isOwner && workspaces.length > 1  // Only Owner can delete, and only if not the last workspace
+
+            return (
+              <div
+                key={workspace.id}
+                className={`flex items-center justify-between p-3 rounded-xl transition-colors ${
+                  isActive
+                    ? "bg-indigo-50 border border-indigo-200"
+                    : "bg-slate-50 border border-slate-200 hover:bg-slate-100"
+                }`}
+                style={{
+                  transitionDuration: "var(--motion-d1)",
+                  transitionTimingFunction: "var(--ease-standard)"
+                }}
+              >
+                <button
+                  onClick={() => !isActive && onWorkspaceChange(workspace.id)}
+                  className="flex items-center gap-3 flex-1 text-left"
+                  disabled={isActive}
+                >
+                  <div className={`w-8 h-8 rounded-lg overflow-hidden flex items-center justify-center text-sm font-medium ${
+                    isActive
+                      ? "bg-indigo-100 text-indigo-700"
+                      : "bg-slate-200 text-slate-600"
+                  }`}>
+                    {workspace.logoURL ? (
+                      <img
+                        src={workspace.logoURL}
+                        alt={workspace.name}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      workspace.name.charAt(0).toUpperCase()
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className={`text-sm font-medium truncate ${isActive ? "text-indigo-700" : "text-slate-700"}`}>
+                        {workspace.name}
+                      </span>
+                      {isActive && (
+                        <Check className="w-4 h-4 text-indigo-600 flex-shrink-0" />
+                      )}
+                    </div>
+                    <span className="text-xs text-slate-500 capitalize">{workspace.role}</span>
+                  </div>
+                </button>
+
+                {/* Edit/Delete actions - based on permissions */}
+                {(canEdit || canDelete) && (
+                  <div className="flex items-center gap-1 ml-2">
+                    {canEdit && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onEditWorkspace({ id: workspace.id, name: workspace.name })
+                        }}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-white transition-colors"
+                        title="Edit workspace"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    {canDelete && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onDeleteWorkspace({ id: workspace.id, name: workspace.name })
+                        }}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-white transition-colors"
+                        title="Delete workspace"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+
+          {workspaces.length === 0 && (
+            <div className="text-center py-6 text-sm text-slate-500">
+              No workspaces found
+            </div>
+          )}
+        </div>
+
+        <p className="mt-3 text-xs text-slate-500">
+          Click on a workspace to switch to it
         </p>
       </div>
     </>

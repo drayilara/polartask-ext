@@ -41,6 +41,7 @@ export const track = {
   taskDeleted: (...args: any[]) => {},
   taskStatusChanged: (...args: any[]) => {},
   viewSwitched: (...args: any[]) => {},
+  layoutSwitched: (...args: any[]) => {},
   extensionOpened: (...args: any[]) => {},
   filtersApplied: (...args: any[]) => {},
   searchPerformed: (...args: any[]) => {},

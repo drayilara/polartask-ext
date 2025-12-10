@@ -4,6 +4,12 @@ import { onAuthStateChanged, type User as FirebaseUser } from "firebase/auth/web
 import { auth, db } from "~/utils/firebase"
 import { doc, onSnapshot, type Unsubscribe } from "firebase/firestore"
 
+export type BoardOnlyAccess = {
+  workspaceId: string
+  projectId: string
+  role?: "member" | "admin"  // Optional for backwards compatibility
+}
+
 export type UserDoc = {
   uid: string
   email?: string | null
@@ -16,6 +22,7 @@ export type UserDoc = {
   defaultWorkspaceId?: string | null
   activeProjectId?: string | null
   workspaceIds?: string[]
+  boardOnlyAccess?: BoardOnlyAccess[]  // For users with board-level access only
   notifications?: any
   timezone?: string | null  // IANA timezone e.g., "America/New_York"
   [key: string]: any

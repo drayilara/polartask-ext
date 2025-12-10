@@ -1,14 +1,15 @@
 // src/components/EmailCaptureDrawer.tsx
-import { useState, useEffect, useRef } from "react"
+import { useState, useEffect, useRef, useMemo } from "react"
 import { Drawer } from "./Drawer"
 import { useUser } from "~/hooks/useUser"
 import { useWorkspaces } from "~/hooks/useWorkspaces"
 import { useProjects } from "~/hooks/useProjects"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
+import { useCombinedMembers } from "~/hooks/useCombinedMembers"
 import { useToast } from "~/hooks/useToast"
 import { createTask } from "~/utils/db"
 import { db } from "~/utils/firebase"
-import { Timestamp } from "firebase/firestore"
+import { Timestamp, doc, getDoc } from "firebase/firestore"
 import type { EmailData } from "~/utils/gmailParser"
 import type { TaskPriority } from "~/utils/db"
 
@@ -30,6 +31,7 @@ export default function EmailCaptureDrawer({ email, open, onClose }: EmailCaptur
   const [priority, setPriority] = useState<TaskPriority>("standard")
   const [assignees, setAssignees] = useState<string[]>([])
   const [isCreating, setIsCreating] = useState(false)
+  const [boardOnlyWorkspaceName, setBoardOnlyWorkspaceName] = useState<string | null>(null)
 
   // Dropdown visibility states
   const [showWorkspaceDropdown, setShowWorkspaceDropdown] = useState(false)
@@ -40,10 +42,31 @@ export default function EmailCaptureDrawer({ email, open, onClose }: EmailCaptur
   const assigneeContainerRef = useRef<HTMLDivElement>(null)
 
   // Fetch projects for selected workspace
-  const { projects } = useProjects(selectedWorkspaceId || null)
+  const { projects: allProjects } = useProjects(selectedWorkspaceId || null)
 
-  // Fetch workspace members to get active project
-  const { members } = useWorkspaceMembers(selectedWorkspaceId || null)
+  // Filter projects for board-only members
+  const projects = useMemo(() => {
+    if (!allProjects || allProjects.length === 0) return []
+
+    // Check if user is board-only for this workspace
+    const boardAccess = userDoc?.boardOnlyAccess?.filter(
+      (b: { workspaceId: string; projectId: string }) => b.workspaceId === selectedWorkspaceId
+    )
+
+    if (boardAccess && boardAccess.length > 0) {
+      // Board-only user: filter to only accessible projects
+      const accessibleProjectIds = new Set(boardAccess.map((b: { projectId: string }) => b.projectId))
+      return allProjects.filter(p => accessibleProjectIds.has(p.id))
+    }
+
+    // Workspace member: show all projects
+    return allProjects
+  }, [allProjects, userDoc?.boardOnlyAccess, selectedWorkspaceId])
+
+  // Fetch workspace members to get active project (for activeProjectId lookup)
+  const { members: workspaceMembers } = useWorkspaceMembers(selectedWorkspaceId || null)
+  // Fetch combined members (workspace + board-specific) for assignee list
+  const { members } = useCombinedMembers(selectedWorkspaceId || null, selectedProjectId || null)
 
   // Initialize with active workspace, email subject, and auto-assign current user when drawer opens
   useEffect(() => {
@@ -59,6 +82,26 @@ export default function EmailCaptureDrawer({ email, open, onClose }: EmailCaptur
     }
   }, [open, userDoc, email])
 
+  // Fetch workspace name for board-only users (they don't have workspace in memberships)
+  useEffect(() => {
+    const fetchWorkspaceName = async () => {
+      // If we have a selectedWorkspaceId but can't find it in workspaces, fetch directly
+      if (selectedWorkspaceId && workspaces.length === 0) {
+        try {
+          const wsDoc = await getDoc(doc(db, "workspaces", selectedWorkspaceId))
+          if (wsDoc.exists()) {
+            setBoardOnlyWorkspaceName(wsDoc.data()?.name || "Unknown Workspace")
+          }
+        } catch (err) {
+          console.error("Failed to fetch workspace name:", err)
+        }
+      } else {
+        setBoardOnlyWorkspaceName(null)
+      }
+    }
+    fetchWorkspaceName()
+  }, [selectedWorkspaceId, workspaces.length])
+
   // Auto-select current user's active project, or first available project when workspace changes or projects load
   useEffect(() => {
     if (projects.length === 0) {
@@ -67,7 +110,7 @@ export default function EmailCaptureDrawer({ email, open, onClose }: EmailCaptur
     }
 
     // Find current user's active project from workspace members
-    const currentUserMember = members.find((m) => m.userId === userDoc?.uid)
+    const currentUserMember = workspaceMembers.find((m) => m.userId === userDoc?.uid)
     const activeProjectId = currentUserMember?.activeProjectId
 
     // If user has an active project and it exists in the projects list, select it
@@ -77,7 +120,7 @@ export default function EmailCaptureDrawer({ email, open, onClose }: EmailCaptur
       // Otherwise, select the first available project
       setSelectedProjectId(projects[0].id)
     }
-  }, [projects, members, userDoc?.uid, selectedWorkspaceId])
+  }, [projects, workspaceMembers, userDoc?.uid, selectedWorkspaceId])
 
   // Helper to get display name for user
   const getUserDisplayName = (member: any) => {
@@ -145,7 +188,7 @@ export default function EmailCaptureDrawer({ email, open, onClose }: EmailCaptur
     if (!selectedProjectId) {
       showToast({
         type: "error",
-        message: "Please select a project to create this task",
+        message: "Please select a board to create this task",
         duration: 3000
       })
       return
@@ -308,23 +351,32 @@ export default function EmailCaptureDrawer({ email, open, onClose }: EmailCaptur
             <button
               type="button"
               onClick={() => {
-                setShowWorkspaceDropdown(!showWorkspaceDropdown)
-                setShowProjectDropdown(false)
-                setShowAssigneeDropdown(false)
+                // Only allow click if more than 1 workspace
+                if (workspaces.length > 1) {
+                  setShowWorkspaceDropdown(!showWorkspaceDropdown)
+                  setShowProjectDropdown(false)
+                  setShowAssigneeDropdown(false)
+                }
               }}
-              disabled={workspaces.length === 0}
+              disabled={workspaces.length <= 1}
               className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-lg text-left text-sm font-medium text-slate-900 hover:bg-slate-50 transition-colors flex items-center justify-between disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <span className="truncate">
                 {selectedWorkspaceId
-                  ? workspaces.find(w => w.id === selectedWorkspaceId)?.name || 'Select workspace...'
-                  : 'Select workspace...'}
+                  ? workspaces.find(w => w.id === selectedWorkspaceId)?.name
+                    || boardOnlyWorkspaceName
+                    || 'Loading...'
+                  : workspaces.length === 1
+                    ? workspaces[0].name
+                    : 'Select workspace...'}
               </span>
-              <svg className="w-4 h-4 text-slate-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-              </svg>
+              {workspaces.length > 1 && (
+                <svg className="w-4 h-4 text-slate-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                </svg>
+              )}
             </button>
-            {showWorkspaceDropdown && workspaces.length > 0 && (
+            {showWorkspaceDropdown && workspaces.length > 1 && (
               <div className="absolute top-full left-0 right-0 mt-1 bg-white border border-slate-200 rounded-lg shadow-lg z-10 overflow-hidden max-h-48 overflow-y-auto">
                 {workspaces.map((workspace) => (
                   <button
@@ -347,7 +399,7 @@ export default function EmailCaptureDrawer({ email, open, onClose }: EmailCaptur
           {/* Project Dropdown */}
           <div className="relative dropdown-container">
             <label className="block text-xs font-medium text-slate-600 mb-1.5">
-              Project
+              Board
             </label>
             <button
               type="button"
@@ -361,8 +413,8 @@ export default function EmailCaptureDrawer({ email, open, onClose }: EmailCaptur
             >
               <span className="truncate">
                 {selectedProjectId
-                  ? projects.find(p => p.id === selectedProjectId)?.name || 'Select project...'
-                  : 'Select project...'}
+                  ? projects.find(p => p.id === selectedProjectId)?.name || 'Select board...'
+                  : 'Select board...'}
               </span>
               <svg className="w-4 h-4 text-slate-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
@@ -554,6 +606,11 @@ export default function EmailCaptureDrawer({ email, open, onClose }: EmailCaptur
                       >
                         {member.role === "owner" ? "Owner" : member.role === "admin" ? "Admin" : "Member"}
                       </span>
+                      {member.isBoardOnly && (
+                        <span className="text-[10px] px-1.5 py-0.5 bg-amber-100 text-amber-700 rounded font-medium flex-shrink-0">
+                          Board only
+                        </span>
+                      )}
                     </div>
                     {member.email && (
                       <span className="text-xs text-slate-500 truncate block">{member.email}</span>

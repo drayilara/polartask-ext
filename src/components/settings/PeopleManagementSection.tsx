@@ -4,10 +4,13 @@ import { deleteDoc, doc, collection, query, where, getDocs } from "firebase/fire
 import { db } from "~/utils/firebase"
 import { useUser } from "~/hooks/useUser"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
+import { useBoardOnlyMembers } from "~/hooks/useBoardOnlyMembers"
 import { usePendingInvites } from "~/hooks/usePendingInvites"
+import { useProjects } from "~/hooks/useProjects"
 import { useToast } from "~/hooks/useToast"
-import { removeMemberFromWorkspace, updateMemberRole } from "~/utils/db"
+import { removeMemberFromWorkspace, updateMemberRole, removeBoardOnlyAccess, updateBoardOnlyAccess } from "~/utils/db"
 import { track } from "~/utils/analytics"
+import ConfirmDialog from "~/components/ConfirmDialog"
 
 /* ---------- Custom Select Component ---------- */
 type SelectProps = {
@@ -49,7 +52,9 @@ function Select({ value, onChange, children, disabled = false, className = "" }:
 export default function PeopleManagementSection() {
   const { userDoc } = useUser()
   const { members, loading: membersLoading } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
+  const { members: boardOnlyMembers, loading: boardOnlyLoading } = useBoardOnlyMembers(userDoc?.activeWorkspaceId)
   const { invites } = usePendingInvites(userDoc?.activeWorkspaceId)
+  const { projects } = useProjects(userDoc?.activeWorkspaceId)
   const { showToast } = useToast()
 
   // Local state
@@ -62,6 +67,12 @@ export default function PeopleManagementSection() {
     }
   } | null>(null)
   const [cancelingInvite, setCancelingInvite] = useState<string | null>(null)
+  const [editingBoardAccess, setEditingBoardAccess] = useState<string | null>(null)
+  const [memberToRemove, setMemberToRemove] = useState<{
+    userId: string
+    name: string
+    boardNames: string[]
+  } | null>(null)
 
   // Find current user's role from members list
   const currentUserMember = useMemo(
@@ -193,9 +204,59 @@ export default function PeopleManagementSection() {
     }
   }
 
+  const handleRemoveBoardAccess = async () => {
+    if (!userDoc?.activeWorkspaceId || !memberToRemove) return
+
+    try {
+      await removeBoardOnlyAccess(db, memberToRemove.userId, userDoc.activeWorkspaceId)
+      showToast({ type: "success", message: `Board access removed for ${memberToRemove.name}` })
+      setMemberToRemove(null)
+      setEditingBoardAccess(null)
+    } catch (error) {
+      console.error("Failed to remove board access:", error)
+      showToast({ type: "error", message: "Failed to remove board access" })
+    }
+  }
+
+  const openRemoveMemberModal = (member: { userId: string; displayName?: string; email?: string; projectIds: string[] }) => {
+    const boardNames = member.projectIds
+      .map((id) => projects.find((p) => p.id === id)?.name)
+      .filter(Boolean) as string[]
+
+    setMemberToRemove({
+      userId: member.userId,
+      name: member.displayName || member.email || "Unknown",
+      boardNames
+    })
+  }
+
+  const handleToggleBoardAccess = async (userId: string, projectId: string, hasAccess: boolean) => {
+    if (!userDoc?.activeWorkspaceId) return
+
+    try {
+      await updateBoardOnlyAccess(
+        db,
+        userId,
+        userDoc.activeWorkspaceId,
+        projectId,
+        hasAccess ? "remove" : "add"
+      )
+    } catch (error) {
+      console.error("Failed to toggle board access:", error)
+      showToast({ type: "error", message: "Failed to update board access" })
+    }
+  }
+
   // ============================================================================
   // HELPERS
   // ============================================================================
+
+  const getProjectNames = (projectIds: string[]): string => {
+    return projectIds
+      .map((id) => projects.find((p) => p.id === id)?.name)
+      .filter(Boolean)
+      .join(", ") || "Unknown boards"
+  }
 
   const getRelativeTime = (timestamp: any): string => {
     if (!timestamp) return ""
@@ -278,7 +339,8 @@ export default function PeopleManagementSection() {
     <div className="space-y-6">
       {/* Members Section */}
       <div className="rounded-2xl border border-slate-200 bg-white p-6">
-        <h4 className="text-sm font-semibold text-slate-900 mb-4">Members ({members.length})</h4>
+        <h4 className="text-sm font-semibold text-slate-900">Full workspace members ({members.length})</h4>
+        <p className="text-xs text-slate-500 mb-4">Full access to all boards</p>
         <div className="grid gap-2">
           {members.map((member) => {
             const isSelf = member.userId === userDoc?.uid
@@ -468,6 +530,188 @@ export default function PeopleManagementSection() {
         </div>
       </div>
 
+      {/* Board-Only Members Section */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-6">
+        <h4 className="text-sm font-semibold text-slate-900">
+          Board-specific members ({boardOnlyMembers.length})
+        </h4>
+        <p className="text-xs text-slate-500 mb-4">Access limited to specific boards</p>
+
+        {boardOnlyLoading ? (
+          <div className="flex items-center justify-center py-8">
+            <svg
+              className="animate-spin h-5 w-5 text-indigo-600"
+              xmlns="http://www.w3.org/2000/svg"
+              fill="none"
+              viewBox="0 0 24 24"
+            >
+              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+              <path
+                className="opacity-75"
+                fill="currentColor"
+                d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+              />
+            </svg>
+            <span className="ml-2 text-sm text-slate-600">Loading...</span>
+          </div>
+        ) : boardOnlyMembers.length === 0 ? (
+          <div className="text-center py-8">
+            <div className="mx-auto grid place-items-center w-12 h-12 rounded-xl bg-slate-50 text-slate-400 ring-1 ring-slate-200">
+              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.6}>
+                <rect x="3" y="3" width="18" height="18" rx="2" />
+                <line x1="3" y1="9" x2="21" y2="9" />
+                <line x1="9" y1="21" x2="9" y2="9" />
+              </svg>
+            </div>
+            <div className="mt-3 text-sm font-medium text-slate-900">No board-only members</div>
+            <div className="text-xs text-slate-500">Members with access to specific boards will appear here.</div>
+          </div>
+        ) : (
+          <div className="grid gap-2">
+            {boardOnlyMembers.map((member) => {
+              const isEditing = editingBoardAccess === member.userId
+
+              return (
+                <div key={member.userId} className="rounded-xl border border-slate-200 bg-white shadow-sm">
+                  {/* Main Card Content */}
+                  <div className="p-3">
+                    {/* Row 1: Avatar + Name/Email + Badge + Edit */}
+                    <div className="flex items-start gap-2">
+                      {/* Avatar */}
+                      {member.photoURL ? (
+                        <img
+                          src={member.photoURL}
+                          alt={member.displayName || member.email || "User"}
+                          className="w-8 h-8 rounded-full object-cover ring-2 ring-slate-200 flex-shrink-0"
+                        />
+                      ) : (
+                        <div className="w-8 h-8 rounded-full bg-slate-100 text-slate-700 flex items-center justify-center text-[11px] font-medium ring-2 ring-slate-200 flex-shrink-0">
+                          {(member.displayName || member.email || "U").charAt(0).toUpperCase()}
+                        </div>
+                      )}
+
+                      {/* Name/Email */}
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm text-slate-900">
+                          {member.displayName || member.email}
+                        </p>
+                        <p className="text-xs text-slate-500">{member.email}</p>
+                      </div>
+
+                      {/* Role Badge + Edit */}
+                      <div className="flex items-center gap-2 flex-shrink-0">
+                        <span
+                          className="px-2 py-0.5 rounded-full text-[11px] bg-slate-100 text-slate-500 ring-1 ring-slate-200 cursor-not-allowed"
+                          title="Board-only users can only be members"
+                        >
+                          Member
+                        </span>
+
+                        {/* Edit Button */}
+                        {isAdmin && !isEditing && (
+                          <button
+                            onClick={() => setEditingBoardAccess(member.userId)}
+                            className="text-indigo-600 hover:text-indigo-700 text-sm transition-colors"
+                            style={{
+                              transitionDuration: "var(--motion-d1)",
+                              transitionTimingFunction: "var(--ease-standard)"
+                            }}
+                          >
+                            Edit
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Row 2: Boards list (wrapped) - only show when not editing */}
+                    {!isEditing && (
+                      <div className="mt-2 pl-10">
+                        <div className="flex items-start gap-1.5 text-xs text-slate-500">
+                          <svg className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.6}>
+                            <rect x="3" y="3" width="18" height="18" rx="2" />
+                            <line x1="3" y1="9" x2="21" y2="9" />
+                            <line x1="9" y1="21" x2="9" y2="9" />
+                          </svg>
+                          <span className="break-words">{getProjectNames(member.projectIds)}</span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Expanded Edit Section */}
+                  {isEditing && (
+                    <div className="border-t border-slate-200 p-3 bg-slate-50">
+                      {/* Explanatory text with board icon */}
+                      <div className="flex items-center gap-1.5 text-[13px] text-slate-600 mb-3">
+                        <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.6}>
+                          <rect x="3" y="3" width="18" height="18" rx="2" />
+                          <line x1="3" y1="9" x2="21" y2="9" />
+                          <line x1="9" y1="21" x2="9" y2="9" />
+                        </svg>
+                        <span>Select which boards this member can access:</span>
+                      </div>
+
+                      {/* Board Checkboxes */}
+                      <div className="space-y-2 mb-4">
+                        {projects.map((project) => {
+                          const hasAccess = member.projectIds.includes(project.id)
+                          return (
+                            <label
+                              key={project.id}
+                              className="flex items-center gap-2 cursor-pointer group"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={hasAccess}
+                                onChange={() => handleToggleBoardAccess(member.userId, project.id, hasAccess)}
+                                className="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 focus:ring-offset-0 cursor-pointer"
+                              />
+                              <span className="text-sm text-slate-700 group-hover:text-slate-900 transition-colors">
+                                {project.name}
+                              </span>
+                            </label>
+                          )
+                        })}
+                        {projects.length === 0 && (
+                          <p className="text-sm text-slate-500 italic">No boards in this workspace</p>
+                        )}
+                      </div>
+
+                      {/* Action Buttons */}
+                      <div className="flex items-center justify-end gap-2">
+                        {/* Remove Member Button */}
+                        <button
+                          onClick={() => openRemoveMemberModal(member)}
+                          className="rounded-xl border border-rose-200 text-rose-700 bg-rose-50 px-3 py-1.5 text-sm hover:bg-rose-100 focus:outline-none focus:ring-2 focus:ring-rose-300 transition-colors"
+                          style={{
+                            transitionDuration: "var(--motion-d1)",
+                            transitionTimingFunction: "var(--ease-standard)"
+                          }}
+                        >
+                          Remove Member
+                        </button>
+
+                        {/* Done Button */}
+                        <button
+                          onClick={() => setEditingBoardAccess(null)}
+                          className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-400 transition-colors"
+                          style={{
+                            transitionDuration: "var(--motion-d1)",
+                            transitionTimingFunction: "var(--ease-standard)"
+                          }}
+                        >
+                          Done
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+
       {/* Pending Invites Section */}
       <div className="rounded-2xl border border-slate-200 bg-white p-6">
         <h5 className="text-sm font-semibold text-slate-900 mb-4">Pending Invites ({invites.length})</h5>
@@ -536,6 +780,40 @@ export default function PeopleManagementSection() {
           </ul>
         )}
       </div>
+
+      {/* Remove Board-Only Member Confirmation Dialog */}
+      <ConfirmDialog
+        open={!!memberToRemove}
+        onClose={() => setMemberToRemove(null)}
+        onConfirm={handleRemoveBoardAccess}
+        title="Remove Board-Only Member"
+        entityName={memberToRemove?.name}
+        description={
+          memberToRemove ? (
+            <div className="space-y-3">
+              <p>This will revoke their access to:</p>
+              <div className="flex flex-wrap gap-2">
+                {memberToRemove.boardNames.map((boardName) => (
+                  <span
+                    key={boardName}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-sm ring-1 ring-slate-200"
+                  >
+                    <svg className="w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.6}>
+                      <rect x="3" y="3" width="18" height="18" rx="2" />
+                      <line x1="3" y1="9" x2="21" y2="9" />
+                      <line x1="9" y1="21" x2="9" y2="9" />
+                    </svg>
+                    {boardName}
+                  </span>
+                ))}
+              </div>
+              <p>They will no longer be able to view or edit tasks on these boards.</p>
+            </div>
+          ) : null
+        }
+        confirmText="Remove Member"
+        danger={true}
+      />
     </div>
   )
 }

@@ -10,6 +10,7 @@ import GiveFeedbackModal from "./GiveFeedbackModal"
 import FilterDialog from "./FilterDialog"
 import SaveFilterDialog from "./SaveFilterDialog"
 import ConfirmDialog from "./ConfirmDialog"
+import Portal from "./Portal"
 import ToastContainer from "./Toast"
 import ActiveFilterBadges from "./ActiveFilterBadges"
 import ExpiredTrialModal from "./ExpiredTrialModal"
@@ -22,17 +23,27 @@ import { useUser } from "~/hooks/useUser"
 import { useProjects } from "~/hooks/useProjects"
 import { useWorkspaces } from "~/hooks/useWorkspaces"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
+import { useCombinedMembers } from "~/hooks/useCombinedMembers"
 import { useWorkspaceTags } from "~/hooks/useWorkspaceTags"
+import { useCombinedTags } from "~/hooks/useCombinedTags"
+import { useAllProjectTags } from "~/hooks/useAllProjectTags"
 import { useAuth } from "~/hooks/useAuth"
 import { useToast } from "~/hooks/useToast"
 import { useWorkspace } from "~/hooks/useWorkspace"
 import { useCurrentUserRole } from "~/hooks/useCurrentUserRole"
+import { useUninstallTracking } from "~/hooks/useUninstallTracking"
 import { track } from "~/utils/analytics"
 import { DEFAULT_STATUSES, type StatusDefinition, type TaskDoc, getTaskById, updateTask } from "~/utils/db"
 import { db } from "~/utils/firebase"
 import { canCreateProject, canAddMember } from "~/utils/planLimits"
 import { API_BASE_URL } from "~/constants/config"
 import type { SavedFilter, TaskFilterState } from "~/types/filters"
+import {
+  migrateCommentCounts,
+  hasMigrationRun,
+  markMigrationComplete,
+  getCommentCountMigrationKey
+} from "~/utils/migrations"
 
 type DashboardWrapperProps = {
   inReadOnlyMode?: boolean
@@ -51,7 +62,9 @@ export default function DashboardWrapper({
   const [filterDialogOpen, setFilterDialogOpen] = useState<boolean>(false)
   const [saveFilterDialogOpen, setSaveFilterDialogOpen] = useState<boolean>(false)
   const [editingFilter, setEditingFilter] = useState<SavedFilter | null>(null)
-  const [viewMode, setViewMode] = useState<"team" | "my-tasks">("team")
+  const [viewMode, setViewMode] = useState<"team" | "my-tasks" | "workspace">("my-tasks")
+  const [layoutMode, setLayoutMode] = useState<"grid" | "list">("grid")
+  const [myTasksLayoutMode, setMyTasksLayoutMode] = useState<"grid" | "list">("grid")
   const [highlightedTaskId, setHighlightedTaskId] = useState<string | null>(null)
 
   // Notification task drawer state (opens task without context switching)
@@ -61,14 +74,71 @@ export default function DashboardWrapper({
 
   // User and workspaces
   const { userDoc } = useUser()
-  const { hardLogOut } = useAuth()
+  const { signOutUser } = useAuth()
   const { showToast } = useToast()
   const { workspace } = useWorkspace(userDoc?.activeWorkspaceId)
   const { workspaces, createWorkspace, updateWorkspace, deleteWorkspace, switchWorkspace } = useWorkspaces(userDoc?.uid)
-  const { projects, createProject, updateProject, deleteProject, setActiveProject } = useProjects(userDoc?.activeWorkspaceId)
+  const { projects, createProject, updateProject, deleteProject, setActiveProject, isBoardOnlyUser } = useProjects(userDoc?.activeWorkspaceId, userDoc?.boardOnlyAccess)
   const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
   const workspaceTags = useWorkspaceTags(userDoc?.activeWorkspaceId)
-  const { role } = useCurrentUserRole(userDoc?.activeWorkspaceId, userDoc?.uid)
+  const { role } = useCurrentUserRole(userDoc?.activeWorkspaceId, userDoc?.uid, userDoc?.boardOnlyAccess)
+
+  // For board-only users: create synthetic workspace entry if workspaces is empty
+  // This ensures the workspace name shows in the dropdown
+  const effectiveWorkspaces = useMemo(() => {
+    if (workspaces.length > 0) return workspaces
+
+    // Board-only user: workspace exists but not in memberships collection
+    if (workspace && isBoardOnlyUser) {
+      return [{
+        id: workspace.id,
+        name: workspace.name,
+        ownerUid: workspace.ownerUid,
+        createdAt: workspace.createdAt,
+        updatedAt: workspace.updatedAt,
+        role: 'member' as const  // Board-only users are treated as members
+      }]
+    }
+
+    return workspaces
+  }, [workspaces, workspace, isBoardOnlyUser])
+
+  // Project state for header (lifted from DashProjects) - defined early for tag hooks
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null)
+
+  // Combined members for Team View (workspace members + board-specific members)
+  const { members: combinedMembers } = useCombinedMembers(
+    userDoc?.activeWorkspaceId,
+    activeProjectId
+  )
+
+  // Select appropriate members based on view mode (for FilterDialog)
+  const filterDialogMembers = useMemo(() => {
+    // Team view: show combined members for the active project
+    if (viewMode === "team" && activeProjectId) {
+      return combinedMembers
+    }
+    // My Tasks view: show all workspace members
+    return members
+  }, [viewMode, activeProjectId, combinedMembers, members])
+
+  // Combined tags for Team View (workspace tags + active project tags)
+  const { allTags: teamViewTags } = useCombinedTags(
+    userDoc?.activeWorkspaceId,
+    activeProjectId
+  )
+
+  // All project tags for My Tasks View (workspace tags + all project tags)
+  const { allTags: myTasksViewTags } = useAllProjectTags(userDoc?.activeWorkspaceId)
+
+  // Select appropriate tags based on view mode
+  const availableTags = useMemo(
+    () => (viewMode === "team" ? teamViewTags : myTasksViewTags),
+    [viewMode, teamViewTags, myTasksViewTags]
+  )
+
+  // Track user info for uninstall notifications
+  useUninstallTracking(userDoc, workspace, role)
 
   // Filter controls - separate for each view to prevent spillage
   const teamFilterControls = useTaskFilters()
@@ -110,9 +180,6 @@ export default function DashboardWrapper({
     [members, userDoc?.uid]
   )
   const isAdmin = currentUserMember?.role === "owner" || currentUserMember?.role === "admin"
-
-  // Project state for header (lifted from DashProjects)
-  const [activeProjectId, setActiveProjectId] = useState<string | null>(null)
 
   // Get active project's statuses for filters (Team View)
   const activeProjectStatuses: StatusDefinition[] = useMemo(() => {
@@ -186,6 +253,68 @@ export default function DashboardWrapper({
     if (userDoc?.activeWorkspaceId) {
       setActiveWorkspaceId(userDoc.activeWorkspaceId)
     }
+  }, [userDoc?.activeWorkspaceId])
+
+  // Initialize activeProjectId on mount or when current project becomes invalid
+  useEffect(() => {
+    // Skip if we already have a valid activeProjectId
+    if (activeProjectId && projects.some((p) => p.id === activeProjectId)) {
+      return
+    }
+
+    // Only sync on initial load or recovery
+    if (!userDoc?.uid || projects.length === 0) return
+
+    // Find candidate from member or user data
+    const currentMember = members.find((m) => m.userId === userDoc.uid)
+    const candidateId = currentMember?.activeProjectId || userDoc.activeProjectId
+
+    if (candidateId && projects.some((p) => p.id === candidateId)) {
+      setActiveProjectId(candidateId)
+    } else {
+      // Fallback to first project
+      setActiveProjectId(projects[0].id)
+    }
+  }, [userDoc?.uid, projects, activeProjectId])
+
+  // Load layout preference from localStorage (Team View)
+  useEffect(() => {
+    if (!userDoc?.uid) return
+    const savedLayout = localStorage.getItem(`polartask:boardLayout:${userDoc.uid}`)
+    if (savedLayout === "grid" || savedLayout === "list") {
+      setLayoutMode(savedLayout)
+    }
+  }, [userDoc?.uid])
+
+  // Load My Tasks layout preference from localStorage
+  useEffect(() => {
+    if (!userDoc?.uid) return
+    const savedLayout = localStorage.getItem(`polartask:myTasksLayout:${userDoc.uid}`)
+    if (savedLayout === "grid" || savedLayout === "list") {
+      setMyTasksLayoutMode(savedLayout)
+    }
+  }, [userDoc?.uid])
+
+  // One-time migration: Backfill comment counts for existing tasks
+  useEffect(() => {
+    if (!userDoc?.activeWorkspaceId) return
+
+    const migrationKey = getCommentCountMigrationKey(userDoc.activeWorkspaceId)
+
+    if (hasMigrationRun(migrationKey)) return
+
+    // Run migration in background (non-blocking)
+    migrateCommentCounts(db, userDoc.activeWorkspaceId)
+      .then((count) => {
+        if (count > 0) {
+          console.log(`[Migration] Updated comment counts for ${count} tasks`)
+        }
+        markMigrationComplete(migrationKey)
+      })
+      .catch((error) => {
+        console.error("[Migration] Comment count migration failed:", error)
+        // Don't mark as complete so it can retry next time
+      })
   }, [userDoc?.activeWorkspaceId])
 
   // Clear highlighted task on user interaction
@@ -287,25 +416,42 @@ export default function DashboardWrapper({
   }
 
   const handleLogOut = () => {
-    hardLogOut()
+    signOutUser()
   }
 
-  const handleViewModeChange = (mode: "team" | "my-tasks") => {
+  const handleViewModeChange = (mode: "team" | "my-tasks" | "workspace") => {
     setViewMode(mode)
 
     // Clear filters for the destination view to prevent spillage
     if (mode === "team") {
       teamFilterControls.clearAllFilters()
-    } else {
+    } else if (mode === "my-tasks") {
       myTasksFilterControls.clearAllFilters()
     }
+    // No filters to clear for workspace view
 
     // Track view switch
     track.viewSwitched(
-      mode === 'my-tasks' ? 'myTasks' : 'team',
+      mode === 'my-tasks' ? 'myTasks' : mode === 'team' ? 'team' : 'workspace',
       activeWorkspaceId
     )
   }
+
+  const handleLayoutModeChange = useCallback((mode: "grid" | "list") => {
+    setLayoutMode(mode)
+    if (userDoc?.uid) {
+      localStorage.setItem(`polartask:boardLayout:${userDoc.uid}`, mode)
+      track.layoutSwitched(mode, activeWorkspaceId)
+    }
+  }, [userDoc?.uid, activeWorkspaceId])
+
+  const handleMyTasksLayoutModeChange = useCallback((mode: "grid" | "list") => {
+    setMyTasksLayoutMode(mode)
+    if (userDoc?.uid) {
+      localStorage.setItem(`polartask:myTasksLayout:${userDoc.uid}`, mode)
+      track.layoutSwitched(mode, activeWorkspaceId)
+    }
+  }, [userDoc?.uid, activeWorkspaceId])
 
   // Open task from notification (no context switching - just opens drawer)
   const handleOpenTaskFromNotification = useCallback(async (taskId: string, projectId: string) => {
@@ -687,12 +833,18 @@ export default function DashboardWrapper({
           onClose={() => setInviteModalOpen(false)}
           ariaLabel="Invite Member"
         >
-          <InviteMember onClose={() => setInviteModalOpen(false)} />
+          <InviteMember onClose={() => setInviteModalOpen(false)} defaultBoardId={activeProjectId} />
         </Modal>
 
         <SettingsDrawer
           open={settingsModalOpen}
           onClose={() => setSettingsModalOpen(false)}
+          workspaces={effectiveWorkspaces}
+          activeWorkspaceId={activeWorkspaceId}
+          onWorkspaceChange={handleWorkspaceChange}
+          onAddWorkspace={handleAddWorkspace}
+          onEditWorkspace={handleEditWorkspace}
+          onDeleteWorkspace={handleDeleteWorkspace}
         />
 
         <GetHelpModal
@@ -720,9 +872,9 @@ export default function DashboardWrapper({
           filterControls={filterControls}
           savedFiltersControl={savedFiltersControl}
           onEditFilter={handleEditFilter}
-          projects={projects}
-          members={members}
-          workspaceTags={workspaceTags}
+          projects={viewMode === "team" && activeProjectId ? projects.filter(p => p.id === activeProjectId) : projects}
+          members={filterDialogMembers}
+          availableTags={availableTags}
           viewMode={viewMode}
         />
 
@@ -748,7 +900,7 @@ export default function DashboardWrapper({
           open={notificationTaskDrawerOpen}
           status={notificationTask?.status || "not_started"}
           task={notificationTask}
-          availableTags={workspaceTags}
+          availableTags={availableTags}
           onClose={handleCloseNotificationDrawer}
           onCreate={async () => {}} // No-op for notification drawer (edit only)
           onUpdate={handleNotificationTaskUpdate}
@@ -756,8 +908,9 @@ export default function DashboardWrapper({
 
         {/* Create/Edit Workspace Modal */}
         {(workspaceModalState.type === "create" || workspaceModalState.type === "edit") && (
+          <Portal>
           <div
-            className="fixed inset-0 z-[9999] flex items-center justify-center"
+            className="fixed inset-0 z-[10000] flex items-center justify-center"
             role="dialog"
             aria-modal="true"
             aria-label={workspaceModalState.type === "create" ? "Create Workspace" : "Edit Workspace"}
@@ -874,6 +1027,7 @@ export default function DashboardWrapper({
               </div>
             </div>
           </div>
+          </Portal>
         )}
 
         {/* Delete Workspace Confirmation */}
@@ -885,6 +1039,7 @@ export default function DashboardWrapper({
           entityName={workspaceModalState.workspace?.name}
           description="All projects and tasks in this workspace will be permanently deleted. This action cannot be undone."
           confirmText="Delete"
+          requireTyping={workspaceModalState.workspace?.name}
         />
 
         {/* Create/Edit Project Modal */}
@@ -893,7 +1048,7 @@ export default function DashboardWrapper({
             className="fixed inset-0 z-[9999] flex items-center justify-center"
             role="dialog"
             aria-modal="true"
-            aria-label={projectModalState.type === "create" ? "Create Project" : "Edit Project"}
+            aria-label={projectModalState.type === "create" ? "Create Board" : "Edit Board"}
           >
             {/* Backdrop */}
             <div
@@ -908,12 +1063,12 @@ export default function DashboardWrapper({
                 <div className="p-5 pb-4 flex items-start justify-between border-b border-slate-200">
                   <div className="min-w-0">
                     <h2 className="text-xl font-semibold text-slate-900">
-                      {projectModalState.type === "create" ? "Create Project" : "Edit Project"}
+                      {projectModalState.type === "create" ? "Create Board" : "Edit Board"}
                     </h2>
                     <p className="text-sm text-slate-600 mt-1">
                       {projectModalState.type === "create"
-                        ? "Create a new project to organize your tasks"
-                        : "Update your project name"}
+                        ? "Create a new board to organize your tasks"
+                        : "Update your board name"}
                     </p>
                   </div>
                   <button
@@ -929,16 +1084,16 @@ export default function DashboardWrapper({
 
                 {/* Body */}
                 <div className="px-5 py-4">
-                  <label htmlFor="project-name" className="text-sm font-medium text-slate-900">
-                    Project Name <span className="text-rose-500">*</span>
+                  <label htmlFor="board-name" className="text-sm font-medium text-slate-900">
+                    Board Name <span className="text-rose-500">*</span>
                   </label>
                   <div className="mt-2">
                     <input
-                      id="project-name"
+                      id="board-name"
                       type="text"
                       value={projectName}
                       onChange={(e) => setProjectName(e.target.value)}
-                      placeholder="Enter project name"
+                      placeholder="Enter board name"
                       maxLength={60}
                       className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400 transition-all duration-[120ms]"
                       autoFocus
@@ -977,7 +1132,7 @@ export default function DashboardWrapper({
                         : "bg-slate-200 text-slate-500 cursor-not-allowed"
                     }`}
                   >
-                    {projectModalState.type === "create" ? "Create Project" : "Save Changes"}
+                    {projectModalState.type === "create" ? "Create Board" : "Save Changes"}
                   </button>
                 </div>
               </div>
@@ -990,9 +1145,9 @@ export default function DashboardWrapper({
           open={projectModalState.type === "delete"}
           onClose={closeProjectModal}
           onConfirm={handleDeleteProjectConfirm}
-          title="Delete project"
+          title="Delete board"
           entityName={projectModalState.project?.name}
-          description="All tasks in this project will also be deleted. This action can't be undone."
+          description="All tasks in this board will also be deleted. This action can't be undone."
           confirmText="Delete"
           requireTyping={projectModalState.project?.name}
         />
@@ -1007,17 +1162,21 @@ export default function DashboardWrapper({
           onOpenFilters={() => setFilterDialogOpen(true)}
           viewMode={viewMode}
           onViewModeChange={handleViewModeChange}
+          layoutMode={layoutMode}
+          onLayoutModeChange={handleLayoutModeChange}
+          myTasksLayoutMode={myTasksLayoutMode}
+          onMyTasksLayoutModeChange={handleMyTasksLayoutModeChange}
           filterControls={filterControls}
           totalTaskCount={taskCounts.total}
           filteredTaskCount={taskCounts.filtered}
-          availableTags={workspaceTags}
+          availableTags={availableTags}
           statuses={statusesForFilters}
           activeWorkspaceId={activeWorkspaceId}
           onWorkspaceChange={handleWorkspaceChange}
           onAddWorkspace={handleAddWorkspace}
           onEditWorkspace={handleEditWorkspace}
           onDeleteWorkspace={handleDeleteWorkspace}
-          workspaces={workspaces}
+          workspaces={effectiveWorkspaces}
           activeProjectId={activeProjectId}
           onProjectChange={handleProjectChange}
           onAddProject={handleAddProject}
@@ -1056,23 +1215,28 @@ export default function DashboardWrapper({
             onProjectModalStateChange={setProjectModalState}
             highlightedTaskId={highlightedTaskId}
             completionStatusIds={teamViewCompletionStatusIds}
-            availableTags={workspaceTags}
+            availableTags={availableTags}
+            layoutMode={layoutMode}
             inReadOnlyMode={inReadOnlyMode}
             onTriggerReadOnlyModal={onTriggerReadOnlyModal}
           />
-        ) : (
+        ) : viewMode === "my-tasks" ? (
           <MyTasksView
             filterControls={filterControls}
             onTaskCountsChange={handleTaskCountsChange}
-            projectModalState={projectModalState}
-            onProjectModalStateChange={setProjectModalState}
-            lastCreatedProjectId={lastCreatedProjectId}
             highlightedTaskId={highlightedTaskId}
             statuses={myTasksStatuses}
-            availableTags={workspaceTags}
+            availableTags={availableTags}
             inReadOnlyMode={inReadOnlyMode}
             onTriggerReadOnlyModal={onTriggerReadOnlyModal}
+            layoutMode={myTasksLayoutMode}
+            projects={projects}
+            members={members}
           />
+        ) : (
+          <div className="flex-1 flex items-center justify-center text-slate-400">
+            Workspace view coming soon
+          </div>
         )}
 
           <ToastContainer />

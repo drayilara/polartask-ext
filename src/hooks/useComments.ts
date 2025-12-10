@@ -11,6 +11,8 @@ import { onSnapshot, collection, query, where, orderBy, doc, getDoc } from "fire
 import { useAuth } from "./useAuth"
 import type { TaskDoc } from "~/utils/db"
 import { sendCommentNotifications } from "~/utils/commentNotifications"
+import { deleteImageFromStorage } from "~/utils/imageCleanup"
+import type { FileAttachment } from "~/types/comments"
 
 export function useComments(
   workspaceId: string | null | undefined,
@@ -72,7 +74,7 @@ export function useComments(
   }, [workspaceId, projectId, taskId])
 
   // Add a new comment
-  const addComment = async (content: string, mentions: MentionData[]) => {
+  const addComment = async (content: string, mentions: MentionData[], imageUrls?: string[], fileAttachments?: FileAttachment[]) => {
     if (!workspaceId || !projectId || !taskId || !user) {
       throw new Error("Missing required data")
     }
@@ -91,6 +93,8 @@ export function useComments(
       const newCommentId = await createComment(db, workspaceId, projectId, taskId, {
         content,
         mentions,
+        imageUrls,
+        fileAttachments,
         createdBy: user.uid,
         createdByName: displayName,
         createdByPhoto: photoURL
@@ -160,10 +164,21 @@ export function useComments(
       // Fetch comment BEFORE deleting (for notification with preview)
       const commentRef = doc(db, `workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}/comments/${commentId}`)
       const commentSnap = await getDoc(commentRef)
-      const commentData = commentSnap.exists() ? commentSnap.data() as CommentDoc : null
+      const commentData = commentSnap.exists()
+        ? { id: commentSnap.id, ...commentSnap.data() } as CommentDoc
+        : null
 
       await deleteComment(db, workspaceId, projectId, taskId, commentId)
       console.log('deleteComment completed successfully')
+
+      // Clean up attached images from storage (non-blocking)
+      if (commentData?.imageUrls && commentData.imageUrls.length > 0) {
+        commentData.imageUrls.forEach(imageUrl => {
+          deleteImageFromStorage(imageUrl).catch(err =>
+            console.error("[useComments] Failed to delete comment image:", err)
+          )
+        })
+      }
 
       // Send notifications for delete (non-blocking, with grace period check)
       if (commentData) {
@@ -246,6 +261,51 @@ export function useComments(
     }
   }
 
+  // Remove a single attachment (image or file) from a comment
+  const removeAttachment = async (
+    commentId: string,
+    attachmentUrl: string,
+    type: 'image' | 'file'
+  ) => {
+    if (!workspaceId || !projectId || !taskId || !user) {
+      throw new Error("Missing required data")
+    }
+
+    try {
+      // Get current comment from state
+      const comment = comments.find(c => c.id === commentId)
+      if (!comment) {
+        throw new Error("Comment not found")
+      }
+
+      // Build updated arrays
+      let updatedImageUrls: string[] | undefined
+      let updatedFileAttachments: FileAttachment[] | undefined
+
+      if (type === 'image') {
+        updatedImageUrls = (comment.imageUrls || []).filter(url => url !== attachmentUrl)
+        await updateComment(db, workspaceId, projectId, taskId, commentId, {
+          imageUrls: updatedImageUrls
+        })
+      } else {
+        updatedFileAttachments = (comment.fileAttachments || []).filter(file => file.url !== attachmentUrl)
+        await updateComment(db, workspaceId, projectId, taskId, commentId, {
+          fileAttachments: updatedFileAttachments
+        })
+      }
+
+      // Delete from Firebase Storage (non-blocking)
+      deleteImageFromStorage(attachmentUrl).catch(err =>
+        console.error("[useComments] Failed to delete attachment from storage:", err)
+      )
+
+      // Real-time listener will automatically update the comments
+    } catch (err: any) {
+      console.error("Failed to remove attachment:", err)
+      throw new Error("Failed to remove attachment. Please try again.")
+    }
+  }
+
   return {
     comments,
     hasMore,
@@ -254,6 +314,7 @@ export function useComments(
     addComment,
     editComment,
     deleteComment: deleteCommentFunc,
+    removeAttachment,
     loadMore
   }
 }

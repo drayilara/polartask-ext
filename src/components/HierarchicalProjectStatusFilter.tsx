@@ -32,7 +32,7 @@ export default function HierarchicalProjectStatusFilter({
   return (
     <div className="space-y-1">
       <div className="px-3 py-2 text-xs font-medium text-slate-600">
-        Projects & Statuses
+        Boards & Statuses
       </div>
       <div className="max-h-[300px] overflow-y-auto">
         {projects.map((project) => {
@@ -128,7 +128,7 @@ export default function HierarchicalProjectStatusFilter({
       {/* Empty state */}
       {projects.length === 0 && (
         <div className="px-3 py-4 text-sm text-slate-500 text-center">
-          No projects available
+          No boards available
         </div>
       )}
     </div>

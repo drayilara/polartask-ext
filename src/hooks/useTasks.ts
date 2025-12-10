@@ -14,6 +14,8 @@ import {
   updateTask as updateTaskDb,
   deleteTask as deleteTaskDb,
   moveTask as moveTaskDb,
+  recalculateTaskAttachmentCount,
+  ensureProjectTagsExist,
   type TaskDoc,
   type TaskStatus,
   type TaskPriority,
@@ -26,6 +28,8 @@ export type CreateTaskArgs = {
   userId: string
   title: string
   description?: string
+  descriptionHtml?: string
+  descriptionMentions?: { userId: string; displayName: string }[]
   priority?: TaskPriority
   status?: TaskStatus
   color?: string | null
@@ -38,6 +42,7 @@ export type CreateTaskArgs = {
   subtasks?: import("~/utils/db").SubtaskDoc[]
   links?: import("~/utils/db").LinkDoc[]
   mailAttachments?: import("~/utils/db").MailAttachmentDoc[]
+  assets?: import("~/types/comments").FileAttachment[]
 }
 
 export type UseTasksReturn = {
@@ -46,7 +51,7 @@ export type UseTasksReturn = {
   loading: boolean
   error: string | null
   createTask: (args: CreateTaskArgs) => Promise<string>
-  updateTask: (taskId: string, updates: Partial<TaskDoc>) => Promise<{ remindersDeleted: number }>
+  updateTask: (taskId: string, updates: Partial<TaskDoc>, userId?: string) => Promise<{ remindersDeleted: number }>
   deleteTask: (taskId: string) => Promise<void>
   moveTask: (taskId: string, newStatus: TaskStatus, newOrder: number, isCompletionState: boolean) => Promise<{ remindersDeleted: number }>
 }
@@ -92,6 +97,13 @@ export function useTasks(
           })) as TaskDoc[]
           setTasks(tasksData)
           setLoading(false)
+
+          // Recalculate attachment counts for all tasks (includes description images + comment attachments)
+          // This runs in the background (non-blocking)
+          tasksData.forEach(task => {
+            recalculateTaskAttachmentCount(db, workspaceId!, projectId!, task.id)
+              .catch(err => console.error('[useTasks] Failed to recalculate attachment count:', err))
+          })
         },
         (err) => {
           setError(err?.message ?? String(err))
@@ -129,12 +141,24 @@ export function useTasks(
       }
 
       try {
+        // Ensure project-level tags exist for any new tags
+        if (args.tags && args.tags.length > 0) {
+          await ensureProjectTagsExist(
+            workspaceId,
+            projectId,
+            args.tags,
+            args.userId
+          )
+        }
+
         const taskId = await createTaskDb(db, {
           workspaceId,
           projectId,
           userId: args.userId,
           title: args.title,
           description: args.description,
+          descriptionHtml: args.descriptionHtml,
+          descriptionMentions: args.descriptionMentions,
           priority: args.priority,
           status: args.status,
           startDate: args.startDate || null,
@@ -145,7 +169,8 @@ export function useTasks(
           tags: args.tags || [],
           subtasks: args.subtasks || [],
           links: args.links || [],
-          mailAttachments: args.mailAttachments || []
+          mailAttachments: args.mailAttachments || [],
+          assets: args.assets || []
         })
         return taskId
       } catch (err: any) {
@@ -157,7 +182,7 @@ export function useTasks(
   )
 
   const updateTask = useCallback(
-    async (taskId: string, updates: Partial<TaskDoc>): Promise<{ remindersDeleted: number }> => {
+    async (taskId: string, updates: Partial<TaskDoc>, userId?: string): Promise<{ remindersDeleted: number }> => {
       if (!workspaceId || !projectId) {
         throw new Error("Workspace and project required")
       }
@@ -170,6 +195,16 @@ export function useTasks(
       )
 
       try {
+        // Ensure project-level tags exist for any new tags
+        if (updates.tags && updates.tags.length > 0 && userId) {
+          await ensureProjectTagsExist(
+            workspaceId,
+            projectId,
+            updates.tags,
+            userId
+          )
+        }
+
         return await updateTaskDb(db, workspaceId, projectId, taskId, updates)
       } catch (err: any) {
         // On failure, Firestore listener will auto-correct the state

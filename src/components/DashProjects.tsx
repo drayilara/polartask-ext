@@ -2,22 +2,30 @@ import { useEffect, useState, useMemo, useRef } from "react"
 import type { UseTaskFiltersReturn } from "~/hooks/useTaskFilters"
 import { useUser } from "~/hooks/useUser"
 import { useProjects } from "~/hooks/useProjects"
-import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
+import { useCombinedMembers } from "~/hooks/useCombinedMembers"
 import { useTasks } from "~/hooks/useTasks"
 import { useToast } from "~/hooks/useToast"
 import {
   sendAssignmentNotifications,
   sendTaskCompletionNotifications,
   sendTaskUpdateNotifications,
+  sendDescriptionMentionNotifications,
   detectAssigneeChanges,
-  detectTaskChanges
+  detectTaskChanges,
+  detectNewDescriptionMentions
 } from "~/utils/taskNotifications"
 import { track } from "~/utils/analytics"
 import { db } from "~/utils/firebase"
+import { doc, getDoc } from "firebase/firestore"
 import { updateProjectColumnNames, updateProjectStatus, toggleStatusCompletion, addProjectStatus, deleteProjectStatus, reorderProjectStatuses, type ColumnConfig, type StatusDefinition, DEFAULT_STATUSES } from "~/utils/db"
+import { createCommentWithNotifications } from "~/utils/commentNotifications"
+import { cleanupRemovedImages, extractImageUrlsFromHtml, deleteImageFromStorage } from "~/utils/imageCleanup"
+import type { PendingComment, MentionData } from "~/types/comments"
+import type { TagWithColor } from "~/types/tags"
 import { useCurrentUserRole } from "~/hooks/useCurrentUserRole"
 import Modal from "./Modal"
 import KanbanColumn from "./KanbanColumn"
+import BoardListView from "./BoardListView"
 import CreateTaskDrawer from "./CreateTaskDrawer"
 import AddColumnModal from "./AddColumnModal"
 import DeleteColumnModal from "./DeleteColumnModal"
@@ -81,7 +89,8 @@ type DashProjectsProps = {
   onProjectModalStateChange: (state: { type: "create" | "edit" | "delete" | null; project?: { id: string; name: string } }) => void
   highlightedTaskId: string | null
   completionStatusIds: string[]
-  availableTags: string[]
+  availableTags: TagWithColor[]
+  layoutMode: "grid" | "list"
   inReadOnlyMode?: boolean
   onTriggerReadOnlyModal?: () => void
 }
@@ -96,11 +105,12 @@ export default function DashProjects({
   highlightedTaskId,
   completionStatusIds,
   availableTags,
+  layoutMode,
   inReadOnlyMode,
   onTriggerReadOnlyModal
 }: DashProjectsProps) {
   const { userDoc } = useUser()
-  const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
+  const { members } = useCombinedMembers(userDoc?.activeWorkspaceId, activeProjectId)
   const { showToast } = useToast()
   const {
     projects,
@@ -114,7 +124,7 @@ export default function DashProjects({
   }, [projects, activeProjectId])
 
   // Get user role for permission checks
-  const { role: currentUserRole } = useCurrentUserRole(userDoc?.activeWorkspaceId, userDoc?.uid)
+  const { role: currentUserRole } = useCurrentUserRole(userDoc?.activeWorkspaceId, userDoc?.uid, userDoc?.boardOnlyAccess)
   const isAdmin = currentUserRole === "owner" || currentUserRole === "admin"
 
   // Get statuses (use new flexible system if available, fallback to defaults)
@@ -477,31 +487,6 @@ export default function DashProjects({
     }
   }, [])
 
-  // Sync activeProjectId with backwards-compatible fallback logic
-  useEffect(() => {
-    if (!userDoc?.uid) return
-
-    // Find the current user's workspace member data
-    const currentMember = members.find((m) => m.userId === userDoc.uid)
-
-    // Try workspace-scoped activeProjectId first (new location), then fall back to global (old location)
-    const candidateProjectId = currentMember?.activeProjectId || userDoc.activeProjectId
-
-    // Validate that the candidate project exists in the current workspace
-    const isValidProject = candidateProjectId && projects.some((p) => p.id === candidateProjectId)
-
-    if (isValidProject) {
-      // Use the valid project
-      onActiveProjectIdChange(candidateProjectId)
-    } else if (projects.length > 0) {
-      // Auto-select first project if candidate is invalid or missing
-      onActiveProjectIdChange(projects[0].id)
-    } else {
-      // No projects exist, clear activeProjectId
-      onActiveProjectIdChange(null)
-    }
-  }, [userDoc?.uid, userDoc?.activeProjectId, members, projects, onActiveProjectIdChange])
-
   const handleProjectSwitch = async (projectId: string) => {
     if (!userDoc?.uid || !userDoc?.activeWorkspaceId) return
     onActiveProjectIdChange(projectId)
@@ -553,18 +538,22 @@ export default function DashProjects({
   const handleCreateTask = async (data: {
     title: string
     description: string
+    descriptionHtml?: string
+    descriptionMentions?: MentionData[]
     priority: import("~/utils/db").TaskPriority
     status: TaskStatus
     color: string | null
     subtasks: import("~/utils/db").SubtaskDoc[]
     links: import("~/utils/db").LinkDoc[]
     mailAttachments: import("~/utils/db").MailAttachmentDoc[]
+    assets?: import("~/types/comments").FileAttachment[]
     startDate: Date | null
     startTime: string | null
     endDate: Date | null
     endTime: string | null
     assignees: string[]
     tags: string[]
+    pendingComments?: PendingComment[]
   }) => {
     if (!userDoc?.uid || !userDoc?.activeWorkspaceId || !activeProjectId) {
       throw new Error("User not authenticated")
@@ -577,12 +566,15 @@ export default function DashProjects({
       userId: userDoc.uid,
       title: data.title,
       description: data.description,
+      descriptionHtml: data.descriptionHtml,
+      descriptionMentions: data.descriptionMentions,
       priority: data.priority,
       status: data.status,
       color: data.color,
       subtasks: data.subtasks,
       links: data.links,
       mailAttachments: data.mailAttachments,
+      assets: data.assets,
       startDate: data.startDate,
       startTime: data.startTime,
       endDate: data.endDate,
@@ -590,6 +582,37 @@ export default function DashProjects({
       assignees: assignees,
       tags: data.tags
     })
+
+    // Save pending comments if any (with notifications)
+    if (data.pendingComments && data.pendingComments.length > 0 && taskId) {
+      try {
+        // Fetch user data for comment creation
+        const userDocRef = doc(db, "users", userDoc.uid)
+        const userDocSnap = await getDoc(userDocRef)
+        const userData = userDocSnap.exists() ? userDocSnap.data() : null
+        const displayName = userData?.displayName || userDoc.email || "Unknown"
+        const photoURL = userData?.customPhotoURL || userData?.photoURL || ""
+
+        // Save each pending comment with notifications
+        for (const comment of data.pendingComments) {
+          await createCommentWithNotifications(
+            userDoc.activeWorkspaceId,
+            activeProjectId,
+            taskId,
+            {
+              content: comment.content,
+              mentions: comment.mentions,
+              createdBy: userDoc.uid,
+              createdByName: displayName,
+              createdByPhoto: photoURL
+            }
+          )
+        }
+      } catch (error) {
+        console.error("Failed to save pending comments:", error)
+        // Don't throw - task was already created, just log the error
+      }
+    }
 
     // Track task creation
     track.taskCreated({
@@ -635,11 +658,29 @@ export default function DashProjects({
         console.error("Failed to send assignment notifications:", error)
       })
     }
+
+    // Send description mention notifications if there are mentions
+    if (data.descriptionMentions && data.descriptionMentions.length > 0) {
+      const mentionerName = userDoc.displayName || userDoc.email || "Someone"
+      sendDescriptionMentionNotifications({
+        mentionerName,
+        mentionerUserId: userDoc.uid,
+        mentionedUserIds: data.descriptionMentions.map(m => m.userId),
+        taskId,
+        taskTitle: data.title,
+        projectId: activeProjectId,
+        workspaceId: userDoc.activeWorkspaceId,
+      }).catch((error) => {
+        console.error("Failed to send description mention notifications:", error)
+      })
+    }
   }
 
   const handleUpdateTask = async (taskId: string, data: Partial<{
     title: string
     description: string
+    descriptionHtml?: string
+    descriptionMentions?: MentionData[]
     priority: import("~/utils/db").TaskPriority
     status: TaskStatus
     color: string | null
@@ -669,7 +710,12 @@ export default function DashProjects({
     // Dynamic completion detection: check if moving to a completion state from a non-completion state
     const isCompletingTask = data.status && completionStatusIds.includes(data.status) && !completionStatusIds.includes(currentTask.status)
 
-    await updateTask(taskId, data)
+    // Clean up removed images from description before saving
+    if (data.descriptionHtml !== undefined) {
+      cleanupRemovedImages(currentTask.descriptionHtml, data.descriptionHtml)
+    }
+
+    await updateTask(taskId, data, userDoc.uid)
 
     const userName = userDoc.displayName || userDoc.email || "Someone"
     const taskTitle = data.title || currentTask.title || "Task"
@@ -782,6 +828,28 @@ export default function DashProjects({
         console.error("Failed to send update notifications:", error)
       })
     }
+
+    // 4. Handle description mention notifications (only for newly mentioned users)
+    if (data.descriptionMentions !== undefined) {
+      const newlyMentionedUserIds = detectNewDescriptionMentions(
+        currentTask.descriptionMentions,
+        data.descriptionMentions
+      )
+
+      if (newlyMentionedUserIds.length > 0) {
+        sendDescriptionMentionNotifications({
+          mentionerName: userName,
+          mentionerUserId: userDoc.uid,
+          mentionedUserIds: newlyMentionedUserIds,
+          taskId,
+          taskTitle,
+          projectId: activeProjectId,
+          workspaceId: userDoc.activeWorkspaceId,
+        }).catch((error) => {
+          console.error("Failed to send description mention notifications:", error)
+        })
+      }
+    }
   }
 
   const handleDeleteTaskClick = (task: TaskDoc) => {
@@ -807,6 +875,12 @@ export default function DashProjects({
     if (!taskToDelete || !userDoc?.activeWorkspaceId || !activeProjectId) return
 
     try {
+      // Clean up images from description before deleting task
+      if (taskToDelete.descriptionHtml) {
+        const imageUrls = extractImageUrlsFromHtml(taskToDelete.descriptionHtml)
+        imageUrls.forEach(url => deleteImageFromStorage(url))
+      }
+
       await deleteTask(taskToDelete.id)
 
       // Track task deletion
@@ -853,6 +927,142 @@ export default function DashProjects({
       console.error("Failed to toggle task completion:", error)
       alert("Failed to update task. Please try again.")
     }
+  }
+
+  // Inline quick action handlers
+  const handleInlineStatusChange = async (taskId: string, statusId: string) => {
+    if (inReadOnlyMode) {
+      onTriggerReadOnlyModal?.()
+      return
+    }
+
+    const task = allTasks.find(t => t.id === taskId)
+    if (!task) return
+
+    const isCompletionState = completionStatusIds.includes(statusId)
+    await moveTask(taskId, statusId, task.order ?? 0, isCompletionState)
+  }
+
+  const handleInlineAssigneeChange = async (taskId: string, assigneeIds: string[], action: 'add' | 'remove') => {
+    if (!userDoc?.uid) return
+
+    if (inReadOnlyMode) {
+      onTriggerReadOnlyModal?.()
+      return
+    }
+
+    const task = allTasks.find(t => t.id === taskId)
+    if (!task) return
+
+    const newAssignees = action === 'add'
+      ? [...new Set([...task.assignees, ...assigneeIds])]
+      : task.assignees.filter(id => !assigneeIds.includes(id))
+
+    await updateTask(taskId, { assignees: newAssignees }, userDoc.uid)
+  }
+
+  const handleInlineDueDateChange = async (taskId: string, endDate: Date | null) => {
+    if (!userDoc?.uid) return
+
+    if (inReadOnlyMode) {
+      onTriggerReadOnlyModal?.()
+      return
+    }
+
+    const { Timestamp } = await import("firebase/firestore")
+    await updateTask(taskId, {
+      endDate: endDate ? Timestamp.fromDate(endDate) : null
+    }, userDoc.uid)
+  }
+
+  // Bulk action handlers
+  const handleBulkStatusChange = async (taskIds: string[], statusId: string) => {
+    if (!userDoc?.activeWorkspaceId || !activeProjectId) return
+
+    // Check read-only mode
+    if (inReadOnlyMode) {
+      onTriggerReadOnlyModal?.()
+      return
+    }
+
+    const isCompletionState = completionStatusIds.includes(statusId)
+
+    await Promise.all(
+      taskIds.map(taskId => {
+        const task = allTasks.find(t => t.id === taskId)
+        if (task) return moveTask(taskId, statusId, task.order ?? 0, isCompletionState)
+      })
+    )
+
+    showToast({ type: "success", message: `Updated ${taskIds.length} task${taskIds.length !== 1 ? 's' : ''}` })
+  }
+
+  const handleBulkDelete = async (taskIds: string[]) => {
+    if (!userDoc?.activeWorkspaceId || !activeProjectId) return
+
+    // Check read-only mode
+    if (inReadOnlyMode) {
+      onTriggerReadOnlyModal?.()
+      return
+    }
+
+    await Promise.all(taskIds.map(taskId => {
+      const task = allTasks.find(t => t.id === taskId)
+      // Clean up images from description before deleting
+      if (task?.descriptionHtml) {
+        const imageUrls = extractImageUrlsFromHtml(task.descriptionHtml)
+        imageUrls.forEach(url => deleteImageFromStorage(url))
+      }
+      return deleteTask(taskId)
+    }))
+
+    showToast({ type: "success", message: `Deleted ${taskIds.length} task${taskIds.length !== 1 ? 's' : ''}` })
+  }
+
+  const handleBulkPriorityChange = async (taskIds: string[], priority: import("~/utils/db").TaskPriority) => {
+    if (!userDoc?.activeWorkspaceId || !activeProjectId || !userDoc?.uid) return
+
+    // Check read-only mode
+    if (inReadOnlyMode) {
+      onTriggerReadOnlyModal?.()
+      return
+    }
+
+    await Promise.all(
+      taskIds.map(taskId => updateTask(taskId, { priority }, userDoc.uid))
+    )
+
+    showToast({ type: "success", message: `Updated priority for ${taskIds.length} task${taskIds.length !== 1 ? 's' : ''}` })
+  }
+
+  const handleBulkAssign = async (taskIds: string[], assigneeIds: string[], action: 'add' | 'remove') => {
+    if (!userDoc?.activeWorkspaceId || !activeProjectId || !userDoc?.uid) return
+
+    // Check read-only mode
+    if (inReadOnlyMode) {
+      onTriggerReadOnlyModal?.()
+      return
+    }
+
+    await Promise.all(
+      taskIds.map(taskId => {
+        const task = allTasks.find(t => t.id === taskId)
+        if (!task) return
+        const newAssignees = action === 'add'
+          ? [...new Set([...task.assignees, ...assigneeIds])]
+          : task.assignees.filter(id => !assigneeIds.includes(id))
+        return updateTask(taskId, { assignees: newAssignees }, userDoc.uid)
+      })
+    )
+
+    const actionLabel = action === 'add' ? 'Added assignee to' : 'Removed assignee from'
+    showToast({ type: "success", message: `${actionLabel} ${taskIds.length} task${taskIds.length !== 1 ? 's' : ''}` })
+  }
+
+  const handleBulkMove = async (taskIds: string[], targetProjectId: string) => {
+    // Moving tasks to a different board is more complex - requires copying to new project
+    // For now, show a message that this feature is coming soon
+    showToast({ type: "info", message: "Moving tasks between boards coming soon!" })
   }
 
   const handleToggleCompletionState = async (statusId: string) => {
@@ -1187,6 +1397,7 @@ export default function DashProjects({
         open={taskModalOpen}
         status={taskModalStatus}
         task={selectedTask}
+        defaultProjectId={activeProjectId}
         projectName={activeProject?.name}
         statuses={statuses}
         availableTags={availableTags}
@@ -1235,7 +1446,7 @@ export default function DashProjects({
       {/* Conditional Content Rendering */}
       {loading ? (
         <main className="flex-1 overflow-hidden flex items-center justify-center">
-          <div className="text-slate-500">Loading projects...</div>
+          <div className="text-slate-500">Loading boards...</div>
         </main>
       ) : projects.length === 0 ? (
         <main className="flex-1 overflow-hidden flex items-center justify-center bg-slate-50">
@@ -1248,11 +1459,11 @@ export default function DashProjects({
             </div>
 
             {/* Heading */}
-            <h2 className="text-xl font-semibold text-slate-900 mb-2">No projects yet</h2>
+            <h2 className="text-xl font-semibold text-slate-900 mb-2">No boards yet</h2>
 
             {/* Description */}
             <p className="text-sm text-slate-600 mb-6">
-              Get started by creating your first project. Projects help you organize and manage your tasks efficiently.
+              Get started by creating your first board. Boards help you organize and manage your tasks efficiently.
             </p>
 
             {/* Create Project Button */}
@@ -1263,7 +1474,7 @@ export default function DashProjects({
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
               </svg>
-              Create Project
+              Create Board
             </button>
           </div>
         </main>
@@ -1275,7 +1486,42 @@ export default function DashProjects({
           <div className="flex items-center justify-center h-full">
             <div className="text-slate-500">Loading tasks...</div>
           </div>
+        ) : layoutMode === "list" ? (
+          /* List View */
+          <>
+            <BoardListView
+              tasks={filteredTasks}
+              statuses={statuses}
+              projectId={activeProjectId || ""}
+              workspaceId={userDoc?.activeWorkspaceId || ""}
+              onTaskClick={handleTaskClick}
+              onDeleteTask={handleDeleteTaskClick}
+              completionStatusIds={completionStatusIds}
+              highlightedTaskId={highlightedTaskId}
+              inReadOnlyMode={inReadOnlyMode}
+              onTriggerReadOnlyModal={onTriggerReadOnlyModal}
+              availableTags={availableTags}
+              onBulkStatusChange={handleBulkStatusChange}
+              onBulkDelete={handleBulkDelete}
+              onBulkPriorityChange={handleBulkPriorityChange}
+              onBulkAssign={handleBulkAssign}
+              onBulkMove={handleBulkMove}
+              projects={projects.map(p => ({ id: p.id, name: p.name }))}
+              members={members}
+              onToggleComplete={handleToggleComplete}
+              onStatusChange={handleInlineStatusChange}
+              onAssigneeChange={handleInlineAssigneeChange}
+              onDueDateChange={handleInlineDueDateChange}
+            />
+            {/* Completion bursts */}
+            {bursts.map((b) => (
+              <CompletionBurst key={b.id} x={b.x} y={b.y} />
+            ))}
+            {/* Completion toast */}
+            {toast && <CompletionToast taskTitle={toast.title} onUndo={undoCompletion} remindersDeleted={toast.remindersDeleted} />}
+          </>
         ) : (
+          /* Grid/Kanban View */
           <div className="relative mb-[50px]">
             {/* Horizontal scrollable container for columns */}
             <div className="flex gap-6 select-none overflow-x-auto pb-2">
@@ -1359,6 +1605,7 @@ export default function DashProjects({
                   task={drag.card}
                   onClick={() => {}}
                   onDelete={() => {}}
+                  isComplete={completionStatusIds.includes(drag.card.status)}
                 />
               </div>
             )}

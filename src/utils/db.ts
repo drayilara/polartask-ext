@@ -4,6 +4,7 @@ import {
   arrayUnion,
   arrayRemove,
   collection,
+  collectionGroup,
   doc,
   addDoc,
   getDoc,
@@ -20,44 +21,14 @@ import {
   limit as limitQuery,
   updateDoc,
   deleteDoc,
+  increment,
   type Firestore
 } from "firebase/firestore"
 import { db } from "./firebase"
-import { CommentDoc, MentionData } from "~/types/comments"
+import { CommentDoc, MentionData, FileAttachment } from "~/types/comments"
 import type { Reminder, CreateReminderData } from "~/types/reminders"
-
-// -----------------
-// Types
-// -----------------
-export type InviteFailureCode =
-  | "INVITE_NOT_FOUND"
-  | "INVITE_EMAIL_MISMATCH"
-  | "INVITE_EXPIRED"
-  | "WORKSPACE_NOT_FOUND"
-  | "ALREADY_MEMBER"
-  | "INTERNAL"
-
-export type InviteFailure = {
-  inviteId: string
-  code: InviteFailureCode
-  message: string
-  workspaceId?: string | null
-  expectedEmail?: string
-  inviterEmail?: string
-}
-
-export type ClaimInviteResultOk = { ok: true; workspaceId: string }
-
-export type ClaimInviteResultErr = {
-  ok: false
-  code: InviteFailureCode
-  message: string
-  workspaceId?: string | null
-  expectedEmail?: string
-  inviterEmail?: string
-}
-
-export type ClaimInviteResult = ClaimInviteResultOk | ClaimInviteResultErr
+import { deleteImageFromStorage } from "./imageCleanup"
+// DeltaObject import removed - now using HTML strings for rich text
 
 // -----------------
 // Projects
@@ -138,6 +109,8 @@ export type TaskDoc = {
   workspaceId: string
   title: string
   description: string
+  descriptionHtml?: string  // Rich text description in HTML format (from Tiptap)
+  descriptionMentions?: { userId: string; displayName: string }[]  // Users mentioned in description
   status: TaskStatus
   priority: TaskPriority
   color: string | null
@@ -152,6 +125,7 @@ export type TaskDoc = {
   subtasks: SubtaskDoc[]
   links: LinkDoc[]
   mailAttachments: MailAttachmentDoc[]
+  assets?: FileAttachment[]  // Task-level file/image attachments
   createdBy: string
   createdAt: any
   updatedAt: any
@@ -160,6 +134,8 @@ export type TaskDoc = {
   capturedBy?: string        // User ID who captured task from email
   capturedAt?: any           // Timestamp when task was captured
   captureContext?: string    // User's additional notes during capture
+  attachmentCount?: number   // Total count of file attachments in comments (images + files)
+  commentCount?: number      // Total count of comments on this task
 }
 
 // -----------------
@@ -255,6 +231,25 @@ export async function updateWorkspace(
   )
 }
 
+// Maximum batch size (Firestore limit is 500, use 400 for safety)
+const BATCH_SIZE = 400
+
+/**
+ * Helper to delete documents in chunks to avoid exceeding Firestore's 500 operation limit
+ */
+async function deleteDocumentsInChunks(
+  db: Firestore,
+  docs: any[],
+  chunkSize: number = BATCH_SIZE
+): Promise<void> {
+  for (let i = 0; i < docs.length; i += chunkSize) {
+    const chunk = docs.slice(i, i + chunkSize)
+    const batch = writeBatch(db)
+    chunk.forEach((docSnap) => batch.delete(docSnap.ref))
+    await batch.commit()
+  }
+}
+
 export async function deleteWorkspace(
   db: Firestore,
   workspaceId: string,
@@ -281,10 +276,13 @@ export async function deleteWorkspace(
     }
   }
 
-  // PHASE 1: Read all data needed for the transaction
+  // PHASE 1: Gather all data to delete
+  console.log(`[deleteWorkspace] Starting deletion of workspace ${workspaceId}`)
+
   // Get all projects in workspace
   const projectsRef = collection(db, `workspaces/${workspaceId}/projects`)
   const projectsSnapshot = await getDocs(projectsRef)
+  console.log(`[deleteWorkspace] Found ${projectsSnapshot.size} projects`)
 
   // Get all tasks across all projects
   const allTasksToDelete: any[] = []
@@ -294,10 +292,12 @@ export async function deleteWorkspace(
     const tasksSnapshot = await getDocs(tasksRef)
     allTasksToDelete.push(...tasksSnapshot.docs)
   }
+  console.log(`[deleteWorkspace] Found ${allTasksToDelete.length} tasks`)
 
   // Get all members
   const membersRef = collection(db, `workspaces/${workspaceId}/members`)
   const membersSnapshot = await getDocs(membersRef)
+  console.log(`[deleteWorkspace] Found ${membersSnapshot.size} members`)
 
   // Get all flat memberships
   const membershipsQuery = query(
@@ -305,6 +305,7 @@ export async function deleteWorkspace(
     where("workspaceId", "==", workspaceId)
   )
   const membershipsSnapshot = await getDocs(membershipsQuery)
+  console.log(`[deleteWorkspace] Found ${membershipsSnapshot.size} flat memberships`)
 
   // Get all pending invites
   const invitesQuery = query(
@@ -312,6 +313,7 @@ export async function deleteWorkspace(
     where("workspaceId", "==", workspaceId)
   )
   const invitesSnapshot = await getDocs(invitesQuery)
+  console.log(`[deleteWorkspace] Found ${invitesSnapshot.size} invites`)
 
   // For each member, determine their next workspace and current state
   const userUpdates: Array<{
@@ -340,37 +342,48 @@ export async function deleteWorkspace(
     }
   }
 
-  // PHASE 2: Execute all writes in a transaction for atomicity
-  // Note: Firestore transactions are limited to 500 operations
-  // For very large workspaces, this may need to be chunked
-  await runTransaction(db, async (transaction) => {
-    // Delete all tasks
-    allTasksToDelete.forEach((taskDoc) => {
-      transaction.delete(taskDoc.ref)
-    })
+  // PHASE 2: Delete tasks in batches (largest collection, most likely to exceed limit)
+  if (allTasksToDelete.length > 0) {
+    console.log(`[deleteWorkspace] Deleting ${allTasksToDelete.length} tasks in batches...`)
+    await deleteDocumentsInChunks(db, allTasksToDelete)
+    console.log(`[deleteWorkspace] Tasks deleted`)
+  }
 
-    // Delete all projects
-    projectsSnapshot.forEach((projectDoc) => {
-      transaction.delete(projectDoc.ref)
-    })
+  // PHASE 3: Delete projects in batches
+  if (projectsSnapshot.docs.length > 0) {
+    console.log(`[deleteWorkspace] Deleting ${projectsSnapshot.docs.length} projects in batches...`)
+    await deleteDocumentsInChunks(db, projectsSnapshot.docs)
+    console.log(`[deleteWorkspace] Projects deleted`)
+  }
 
-    // Delete all members
-    membersSnapshot.forEach((memberDoc) => {
-      transaction.delete(memberDoc.ref)
-    })
+  // PHASE 4: Delete members and memberships in batches
+  if (membersSnapshot.docs.length > 0) {
+    console.log(`[deleteWorkspace] Deleting ${membersSnapshot.docs.length} members...`)
+    await deleteDocumentsInChunks(db, membersSnapshot.docs)
+    console.log(`[deleteWorkspace] Members deleted`)
+  }
 
-    // Delete all flat memberships
-    membershipsSnapshot.forEach((membershipDoc) => {
-      transaction.delete(membershipDoc.ref)
-    })
+  if (membershipsSnapshot.docs.length > 0) {
+    console.log(`[deleteWorkspace] Deleting ${membershipsSnapshot.docs.length} flat memberships...`)
+    await deleteDocumentsInChunks(db, membershipsSnapshot.docs)
+    console.log(`[deleteWorkspace] Flat memberships deleted`)
+  }
 
-    // Delete all invites
-    invitesSnapshot.forEach((inviteDoc) => {
-      transaction.delete(inviteDoc.ref)
-    })
+  // PHASE 5: Delete invites in batches
+  if (invitesSnapshot.docs.length > 0) {
+    console.log(`[deleteWorkspace] Deleting ${invitesSnapshot.docs.length} invites...`)
+    await deleteDocumentsInChunks(db, invitesSnapshot.docs)
+    console.log(`[deleteWorkspace] Invites deleted`)
+  }
 
-    // Update all users (using pre-fetched data from Phase 1)
-    for (const { userId, currentActiveWorkspaceId, nextWorkspaceId } of userUpdates) {
+  // PHASE 6: Final transaction - update users and delete workspace
+  // This is safe to do in a transaction since userUpdates is usually small (< 100)
+  const USERS_PER_BATCH = 100
+  for (let i = 0; i < userUpdates.length; i += USERS_PER_BATCH) {
+    const userChunk = userUpdates.slice(i, i + USERS_PER_BATCH)
+    const batch = writeBatch(db)
+
+    for (const { userId, currentActiveWorkspaceId, nextWorkspaceId } of userChunk) {
       const userRef = doc(db, "users", userId)
       const updates: any = {
         workspaceIds: arrayRemove(workspaceId),
@@ -383,12 +396,16 @@ export async function deleteWorkspace(
         updates.activeProjectId = null // Clear project since it's in deleted workspace
       }
 
-      transaction.update(userRef, updates)
+      batch.update(userRef, updates)
     }
 
-    // Delete the workspace document
-    transaction.delete(workspaceRef)
-  })
+    await batch.commit()
+    console.log(`[deleteWorkspace] Updated ${userChunk.length} users`)
+  }
+
+  // PHASE 7: Delete the workspace document itself
+  await deleteDoc(workspaceRef)
+  console.log(`[deleteWorkspace] Workspace ${workspaceId} deleted successfully`)
 
   // Clean up reminders for all deleted tasks (non-blocking)
   if (allTasksToDelete.length > 0) {
@@ -403,9 +420,22 @@ export async function deleteWorkspace(
 export async function ensurePrimaryWorkspace(db: Firestore, user: User): Promise<string> {
   const userRef = doc(db, "users", user.uid)
 
-  return await runTransaction(db, async (transaction) => {
+  // All reads now happen inside the transaction to prevent race conditions
+  const result = await runTransaction(db, async (transaction) => {
     const userSnap = await transaction.get(userRef)
     const u = userSnap.exists() ? (userSnap.data() as any) : {}
+
+    // Check for board-only access inside transaction
+    const boardOnlyAccess = u?.boardOnlyAccess as { workspaceId: string; projectId: string }[] | undefined
+    const workspaceIds = u?.workspaceIds as string[] | undefined
+
+    if (boardOnlyAccess && boardOnlyAccess.length > 0 && (!workspaceIds || workspaceIds.length === 0)) {
+      // Board-only user - set up their view without creating a workspace
+      // Note: setupBoardOnlyUser must be called outside transaction since it's not transactional
+      console.log("[ensurePrimaryWorkspace] User has board-only access, skipping workspace creation")
+      // Return early - setupBoardOnlyUser will be called after transaction
+      return `__BOARD_ONLY__:${boardOnlyAccess[0].workspaceId}`
+    }
 
     // If workspace already exists, return it immediately
     if (u?.defaultWorkspaceId && u?.activeWorkspaceId) {
@@ -419,11 +449,18 @@ export async function ensurePrimaryWorkspace(db: Firestore, user: User): Promise
     const projectRef = doc(collection(db, `workspaces/${workspaceId}/projects`))
     const projectId = projectRef.id
 
-    // Create workspace
+    // Calculate trial end date (7 days from now)
+    const trialEndsAt = new Date()
+    trialEndsAt.setDate(trialEndsAt.getDate() + 7)
+
+    // Create workspace with billing fields
     transaction.set(wsRef, {
       id: workspaceId,
       name: "Untitled Workspace",
       ownerUid: user.uid,
+      plan: "trial",
+      trialEndsAt: trialEndsAt.toISOString(),
+      stripe: null,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     })
@@ -460,28 +497,15 @@ export async function ensurePrimaryWorkspace(db: Firestore, user: User): Promise
     })
 
     // Update user doc with workspace and project references
+    // Note: uid, email, displayName, photoURL, notifications, createdAt are set by Cloud Function
+    // We only add workspace-related fields here using merge
     transaction.set(
       userRef,
       {
-        uid: user.uid,
-        email: user.email ?? null,
-        displayName: user.displayName ?? null,
-        photoURL: user.photoURL ?? null,
         defaultWorkspaceId: workspaceId,
         activeWorkspaceId: workspaceId,
         activeProjectId: projectId,
         workspaceIds: arrayUnion(workspaceId),
-        notifications: {
-          email: {
-            enabled: true,
-            onAssignedToTask: true,
-            onRemovedFromTask: true,
-            onCreatedTaskCompleted: true,
-            onAssignedTaskCompleted: false,
-            onAssignedTaskUpdated: false
-          }
-        },
-        createdAt: u?.createdAt ?? serverTimestamp(),
         updatedAt: serverTimestamp()
       },
       { merge: true }
@@ -489,6 +513,20 @@ export async function ensurePrimaryWorkspace(db: Firestore, user: User): Promise
 
     return workspaceId
   })
+
+  // Handle board-only users after transaction
+  if (result.startsWith('__BOARD_ONLY__:')) {
+    const boardWorkspaceId = result.replace('__BOARD_ONLY__:', '')
+    // Re-read user data to get boardOnlyAccess
+    const userSnap = await getDoc(userRef)
+    const boardOnlyAccess = userSnap.data()?.boardOnlyAccess as { workspaceId: string; projectId: string }[] | undefined
+    if (boardOnlyAccess && boardOnlyAccess.length > 0) {
+      await setupBoardOnlyUser(db, user.uid, boardOnlyAccess)
+    }
+    return boardWorkspaceId
+  }
+
+  return result
 }
 
 export async function setActiveWorkspaceForUser(
@@ -509,6 +547,29 @@ export async function setActiveWorkspaceForUser(
   }
 
   await setDoc(doc(db, "users", uid), patch, { merge: true })
+}
+
+/**
+ * For board-only users: set their active workspace and project
+ * from their boardOnlyAccess entries (don't create a default workspace)
+ */
+export async function setupBoardOnlyUser(
+  db: Firestore,
+  uid: string,
+  boardOnlyAccess: { workspaceId: string; projectId: string }[]
+): Promise<{ workspaceId: string; projectId: string } | null> {
+  if (!boardOnlyAccess || boardOnlyAccess.length === 0) return null
+
+  // Use the first board as active (user can switch later)
+  const { workspaceId, projectId } = boardOnlyAccess[0]
+
+  await setDoc(doc(db, "users", uid), {
+    activeWorkspaceId: workspaceId,
+    activeProjectId: projectId,
+    updatedAt: serverTimestamp()
+  }, { merge: true })
+
+  return { workspaceId, projectId }
 }
 
 /**
@@ -1050,6 +1111,8 @@ export async function deleteProject(
   const affectedUserIds: string[] = []
   for (const memberDoc of membersSnapshot.docs) {
     const userId = memberDoc.data().userId
+    if (!userId) continue  // Skip members without valid userId
+
     const userRef = doc(db, "users", userId)
     const userSnap = await getDoc(userRef)
 
@@ -1114,6 +1177,8 @@ type CreateTaskArgs = {
   userId: string
   title: string
   description?: string
+  descriptionHtml?: string  // Rich text description in HTML format (from Tiptap)
+  descriptionMentions?: { userId: string; displayName: string }[]  // Users mentioned in description
   priority?: TaskPriority
   status?: TaskStatus
   color?: string | null
@@ -1126,6 +1191,7 @@ type CreateTaskArgs = {
   subtasks?: SubtaskDoc[]
   links?: LinkDoc[]
   mailAttachments?: MailAttachmentDoc[]
+  assets?: FileAttachment[]  // Task-level file/image attachments
   capturedBy?: string       // User ID who captured task from email
   capturedAt?: any          // Timestamp when task was captured
   captureContext?: string   // User's additional notes during capture
@@ -1141,6 +1207,8 @@ export async function createTask(
     userId,
     title,
     description = "",
+    descriptionHtml,
+    descriptionMentions,
     priority = "standard",
     status = "not_started",
     color = null,
@@ -1153,6 +1221,7 @@ export async function createTask(
     subtasks = [],
     links = [],
     mailAttachments = [],
+    assets = [],
     capturedBy,
     capturedAt,
     captureContext
@@ -1190,6 +1259,8 @@ export async function createTask(
     workspaceId,
     title,
     description,
+    ...(descriptionHtml && { descriptionHtml }),
+    ...(descriptionMentions && descriptionMentions.length > 0 && { descriptionMentions }),
     status,
     priority,
     color,
@@ -1204,6 +1275,7 @@ export async function createTask(
     subtasks,
     links,
     mailAttachments,
+    ...(assets.length > 0 && { assets }),
     createdBy: userId,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -1271,7 +1343,11 @@ export async function updateTask(
 
   // Reset due date reminder timestamps when endDate changes
   // This ensures the new due date gets fresh reminders
-  const finalUpdates: any = { ...updates }
+  // Filter out undefined values - Firestore rejects them in setDoc
+  const filteredUpdates = Object.fromEntries(
+    Object.entries(updates).filter(([_, v]) => v !== undefined)
+  )
+  const finalUpdates: any = { ...filteredUpdates }
   if (updates.endDate !== undefined) {
     finalUpdates.lastDueSoonNotificationAt = null
     finalUpdates.lastDayOfNotificationAt = null
@@ -1311,6 +1387,13 @@ export async function updateTask(
   if (updates.title) {
     updateTaskRemindersTitle(db, taskId, updates.title).catch((err) => {
       console.error("[updateTask] Failed to sync reminder titles:", err)
+    })
+  }
+
+  // Recalculate attachment count when description changes (may have added/removed images)
+  if (updates.descriptionHtml !== undefined) {
+    recalculateTaskAttachmentCount(db, workspaceId, projectId, taskId).catch((err) => {
+      console.error("[updateTask] Failed to recalculate attachment count:", err)
     })
   }
 
@@ -1486,221 +1569,6 @@ export async function moveTaskToProject(
 
     return newTaskId
   })
-}
-
-// -----------------
-// Targeted invite claim (claim exactly one workspace via link)
-// -----------------
-export async function claimInviteForContext(
-  db: Firestore,
-  user: User,
-  ctx: { inviteId?: string | null; workspaceId?: string | null }
-): Promise<ClaimInviteResult> {
-  const email = (user.email ?? "").toLowerCase()
-  if (!email) return { ok: false, code: "INTERNAL", message: "No email on account." }
-
-  type SnapLite = { id: string; data: () => any; ref: any } | null
-  let inviteSnap: SnapLite = null
-
-  if (ctx.inviteId) {
-    const ref = doc(db, "invites", ctx.inviteId)
-    const snap = await getDoc(ref)
-    if (!snap.exists()) {
-      return { ok: false, code: "INVITE_NOT_FOUND", message: "Invite not found." }
-    }
-    inviteSnap = { id: snap.id, data: () => snap.data(), ref: snap.ref }
-  }
-
-  if (!inviteSnap && ctx.workspaceId) {
-    const snaps = await getDocs(
-      query(
-        collection(db, "invites"),
-        where("email", "==", email),
-        where("workspaceId", "==", ctx.workspaceId)
-      )
-    )
-    inviteSnap = snaps.docs[0] ? { id: snaps.docs[0].id, data: () => snaps.docs[0].data(), ref: snaps.docs[0].ref } : null
-  }
-
-  if (!inviteSnap) {
-    return { ok: false, code: "INVITE_NOT_FOUND", message: "No matching invite for this link." }
-  }
-
-  const inv = inviteSnap.data() as any
-  const inviteEmail: string = (inv.email ?? "").toLowerCase()
-  const inviterEmail: string | undefined = inv.inviterEmail
-  const wsId: string = String(inv.workspaceId)
-  const role: string = inv.role ?? "member"
-  const status: string = inv.status ?? "pending"
-  const expiresAt: Timestamp | null = inv.expiresAt ?? null
-
-  if (inviteEmail !== email) {
-    return {
-      ok: false,
-      code: "INVITE_EMAIL_MISMATCH",
-      message: "Sign in with the invited email.",
-      expectedEmail: inviteEmail,
-      inviterEmail,
-      workspaceId: wsId
-    }
-  }
-
-  if (status !== "pending") {
-    return {
-      ok: false,
-      code: "INVITE_NOT_FOUND",
-      message: `Invite is ${status}.`,
-      expectedEmail: inviteEmail,
-      inviterEmail,
-      workspaceId: wsId
-    }
-  }
-
-  // hard fail AND delete expired invites
-  if (expiresAt && expiresAt.toMillis() < Date.now()) {
-    try {
-      await writeBatch(db).delete(inviteSnap.ref).commit()
-    } catch { /* best-effort delete */ }
-    return {
-      ok: false,
-      code: "INVITE_EXPIRED",
-      message: "Invite link has expired. Ask the admin to resend.",
-      expectedEmail: inviteEmail,
-      inviterEmail,
-      workspaceId: wsId
-    }
-  }
-
-  const wsRef = doc(db, "workspaces", wsId)
-  const wsSnap = await getDoc(wsRef)
-  if (!wsSnap.exists()) {
-    try {
-      await writeBatch(db).delete(inviteSnap.ref).commit()
-    } catch {}
-    return {
-      ok: false,
-      code: "WORKSPACE_NOT_FOUND",
-      message: "Workspace no longer exists.",
-      expectedEmail: inviteEmail,
-      inviterEmail,
-      workspaceId: wsId
-    }
-  }
-
-  const flatRef = doc(db, "memberships", `${wsId}_${user.uid}`)
-  const flatSnap = await getDoc(flatRef)
-  if (flatSnap.exists()) {
-    writeBatch(db).delete(inviteSnap.ref).commit().catch(() => {})
-    return { ok: true, workspaceId: wsId }
-  }
-
-  // happy path
-  // Try to use inviter's active project, with graceful fallback to first project
-  let targetProjectId: string | null = null
-
-  // Get inviter's active project from invite (optional field)
-  const inviteActiveProjectId = inv.activeProjectId ?? null
-
-  const projectsRef = collection(db, `workspaces/${wsId}/projects`)
-  const projectsSnapshot = await getDocs(query(projectsRef))
-
-  if (!projectsSnapshot.empty) {
-    // GRACEFUL FALLBACK CHAIN:
-    // 1. Try inviter's active project (if it exists in workspace)
-    if (inviteActiveProjectId) {
-      const projectExists = projectsSnapshot.docs.some(doc => doc.id === inviteActiveProjectId)
-      if (projectExists) {
-        targetProjectId = inviteActiveProjectId
-        console.log(`[PolarTask] claimInvite: Using inviter's active project: ${targetProjectId}`)
-      } else {
-        console.log(`[PolarTask] claimInvite: Inviter's project ${inviteActiveProjectId} not found, falling back to first project`)
-      }
-    }
-
-    // 2. Fall back to first project if inviter's project doesn't exist or wasn't specified
-    if (!targetProjectId) {
-      const firstProject = projectsSnapshot.docs[0]
-      targetProjectId = firstProject.id
-      console.log(`[PolarTask] claimInvite: Using first available project: ${targetProjectId}`)
-    }
-  }
-
-  // Auto-detect timezone for new member
-  const detectedTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone
-
-  const batch = writeBatch(db)
-  // Workspace member subcollection (NO timezone - stored in flat membership only)
-  batch.set(doc(db, `workspaces/${wsId}/members/${user.uid}`), {
-    userId: user.uid,
-    role,
-    activeProjectId: targetProjectId, // Workspace-scoped active project
-    joinedAt: serverTimestamp()
-  })
-  // Flat membership (timezone ONLY stored here - single source of truth)
-  batch.set(flatRef, {
-    workspaceId: wsId,
-    userId: user.uid,
-    role,
-    timezone: detectedTimezone,
-    joinedAt: serverTimestamp()
-  })
-  batch.set(
-    doc(db, "users", user.uid),
-    {
-      workspaceIds: arrayUnion(wsId),
-      activeWorkspaceId: wsId,
-      activeProjectId: targetProjectId,
-      updatedAt: serverTimestamp()
-    },
-    { merge: true }
-  )
-  batch.delete(inviteSnap.ref)
-  await batch.commit()
-
-  // Sync Stripe subscription quantity via background script
-  console.log('[claimInvite] Member added, syncing Stripe subscription quantity for workspace:', wsId)
-
-  chrome.runtime.sendMessage(
-    { type: "SYNC_SUBSCRIPTION_QUANTITY", payload: { workspaceId: wsId } },
-    (response) => {
-      if (response?.ok !== false) {
-        console.log('[claimInvite] ✅ Successfully synced subscription quantity:', response)
-      } else {
-        console.error('[claimInvite] ❌ Failed to sync subscription quantity:', response?.error)
-      }
-    }
-  )
-
-  return { ok: true, workspaceId: wsId }
-}
-
-// -----------------
-// Notifications (non-blocking logging)
-// -----------------
-export async function logInviteFailure(
-  db: Firestore,
-  uid: string,
-  failure: {
-    code: InviteFailureCode
-    message: string
-    inviteId?: string | null
-    workspaceId?: string | null
-    inviterEmail?: string
-  }
-): Promise<void> {
-  await setDoc(
-    doc(collection(db, `users/${uid}/notifications`)),
-    {
-      type: "invite_failure",
-      code: failure.code,
-      message: failure.message,
-      inviteId: failure.inviteId ?? null,
-      workspaceId: failure.workspaceId ?? null,
-      inviterEmail: failure.inviterEmail ?? null,
-      createdAt: serverTimestamp(),
-      read: false
-    }
-  )
 }
 
 /**
@@ -1924,6 +1792,10 @@ type CreateInviteArgs = {
   activeProjectId?: string | null
   email: string
   role?: "member" | "admin"
+  // New fields for board invites
+  inviteType?: "workspace" | "board"
+  projectIds?: string[]
+  projectNames?: string[]
 }
 
 export const normEmail = (e: string) => String(e || "").trim().toLowerCase()
@@ -1936,8 +1808,18 @@ export async function createInviteInDb({
   inviterUserId,
   activeProjectId = null,
   email,
-  role = "member"
+  role = "member",
+  // New fields for board invites
+  inviteType = "workspace",
+  projectIds,
+  projectNames,
 }: CreateInviteArgs) {
+  // Board invites must always have role = "member" (board-only users cannot be admins)
+  if (inviteType === "board" && role !== "member") {
+    console.warn('[createInviteInDb] Forcing member role for board invite')
+    role = "member"
+  }
+
   // Validate the invite request before creating
   await validateInviteRequest(
     db,
@@ -1951,18 +1833,29 @@ export async function createInviteInDb({
     new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
   )
 
-  const docRef = await addDoc(collection(db, "invites"), {
+  // Build invite document with optional board invite fields
+  const inviteData: Record<string, any> = {
     workspaceId,
     workspaceName,
     inviterName,
     inviterEmail,
+    inviterUserId,
     activeProjectId, // Store inviter's active project for UX context
     email: normEmail(email), // Normalize email for consistency
     role,
+    inviteType, // 'workspace' or 'board'
     status: "pending",
     createdAt: serverTimestamp(),
     expiresAt
-  })
+  }
+
+  // Add board-specific fields if it's a board invite
+  if (inviteType === "board" && projectIds && projectIds.length > 0) {
+    inviteData.projectIds = projectIds
+    inviteData.projectNames = projectNames || []
+  }
+
+  const docRef = await addDoc(collection(db, "invites"), inviteData)
 
   return docRef.id // <- inviteId
 }
@@ -2081,6 +1974,137 @@ export async function updateMemberRole(
   await batch.commit()
 }
 
+/**
+ * Remove all board-only access for a user from a workspace
+ * Also unassigns the user from all tasks on those boards
+ */
+export async function removeBoardOnlyAccess(
+  firestore: Firestore,
+  userId: string,
+  workspaceId: string
+): Promise<void> {
+  const userRef = doc(firestore, "users", userId)
+  const userSnap = await getDoc(userRef)
+
+  if (!userSnap.exists()) {
+    console.warn('[removeBoardOnlyAccess] User not found:', userId)
+    return
+  }
+
+  const currentAccess: { workspaceId: string; projectId: string }[] = userSnap.data().boardOnlyAccess || []
+
+  // Get project IDs for this workspace
+  const projectIds = currentAccess
+    .filter((b) => b.workspaceId === workspaceId)
+    .map((b) => b.projectId)
+
+  const batch = writeBatch(firestore)
+
+  // Unassign user from tasks and delete boardMemberships for each accessible project
+  for (const projectId of projectIds) {
+    // Unassign from tasks
+    const tasksQuery = query(
+      collection(firestore, `workspaces/${workspaceId}/projects/${projectId}/tasks`),
+      where("assignees", "array-contains", userId)
+    )
+    const tasksSnapshot = await getDocs(tasksQuery)
+
+    tasksSnapshot.forEach((taskDoc) => {
+      batch.update(taskDoc.ref, {
+        assignees: arrayRemove(userId),
+        updatedAt: serverTimestamp()
+      })
+    })
+
+    // Delete boardMemberships document for this project
+    const boardMembershipId = `${workspaceId}_${projectId}_${userId}`
+    batch.delete(doc(firestore, "boardMemberships", boardMembershipId))
+
+    // Delete project-level member document
+    const projectMemberRef = doc(firestore, `workspaces/${workspaceId}/projects/${projectId}/members`, userId)
+    batch.delete(projectMemberRef)
+  }
+
+  // Remove boardOnlyAccess entries for this workspace
+  const updatedAccess = currentAccess.filter((b) => b.workspaceId !== workspaceId)
+  batch.update(userRef, { boardOnlyAccess: updatedAccess })
+
+  await batch.commit()
+  console.log('[removeBoardOnlyAccess] Full cleanup complete: removed boardOnlyAccess, boardMemberships, project members, and task assignments for user:', userId, 'from workspace:', workspaceId)
+}
+
+/**
+ * Add or remove access to a specific board for a board-only member
+ */
+export async function updateBoardOnlyAccess(
+  firestore: Firestore,
+  userId: string,
+  workspaceId: string,
+  projectId: string,
+  action: "add" | "remove"
+): Promise<void> {
+  const userRef = doc(firestore, "users", userId)
+  const userSnap = await getDoc(userRef)
+
+  if (!userSnap.exists()) {
+    console.warn('[updateBoardOnlyAccess] User not found:', userId)
+    return
+  }
+
+  const currentAccess: { workspaceId: string; projectId: string; role?: string }[] =
+    userSnap.data().boardOnlyAccess || []
+
+  let updatedAccess: { workspaceId: string; projectId: string; role?: string }[]
+
+  if (action === "add") {
+    // Check if already has access to this board
+    const alreadyHasAccess = currentAccess.some(
+      (b) => b.workspaceId === workspaceId && b.projectId === projectId
+    )
+    if (alreadyHasAccess) {
+      console.log('[updateBoardOnlyAccess] User already has access to board:', projectId)
+      return
+    }
+    // Add new board access
+    updatedAccess = [...currentAccess, { workspaceId, projectId, role: "member" }]
+    await updateDoc(userRef, { boardOnlyAccess: updatedAccess })
+  } else {
+    // Remove board access with full cleanup
+    const batch = writeBatch(firestore)
+
+    // 1. Unassign from tasks on this board
+    const tasksQuery = query(
+      collection(firestore, `workspaces/${workspaceId}/projects/${projectId}/tasks`),
+      where("assignees", "array-contains", userId)
+    )
+    const tasksSnapshot = await getDocs(tasksQuery)
+    tasksSnapshot.forEach((taskDoc) => {
+      batch.update(taskDoc.ref, {
+        assignees: arrayRemove(userId),
+        updatedAt: serverTimestamp()
+      })
+    })
+
+    // 2. Delete boardMemberships document
+    const boardMembershipId = `${workspaceId}_${projectId}_${userId}`
+    batch.delete(doc(firestore, "boardMemberships", boardMembershipId))
+
+    // 3. Delete project-level member document
+    const projectMemberRef = doc(firestore, `workspaces/${workspaceId}/projects/${projectId}/members`, userId)
+    batch.delete(projectMemberRef)
+
+    // 4. Update boardOnlyAccess array
+    updatedAccess = currentAccess.filter(
+      (b) => !(b.workspaceId === workspaceId && b.projectId === projectId)
+    )
+    batch.update(userRef, { boardOnlyAccess: updatedAccess })
+
+    await batch.commit()
+  }
+
+  console.log(`[updateBoardOnlyAccess] ${action === "add" ? "Added" : "Removed"} board access for user:`, userId, 'board:', projectId)
+}
+
 // -----------------
 // Comments
 // -----------------
@@ -2096,11 +2120,15 @@ export async function createComment(
     createdBy: string
     createdByName?: string
     createdByPhoto?: string
+    imageUrls?: string[]
+    fileAttachments?: FileAttachment[]
   }
 ): Promise<string> {
   const commentRef = doc(collection(db, `workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}/comments`))
 
-  const commentData: Omit<CommentDoc, "id"> = {
+  // Build comment data, only including optional fields if they have values
+  // Firestore doesn't accept undefined values
+  const commentData: Record<string, any> = {
     taskId,
     projectId,
     workspaceId,
@@ -2109,13 +2137,90 @@ export async function createComment(
     createdBy: comment.createdBy,
     createdByName: comment.createdByName || "",
     createdByPhoto: comment.createdByPhoto || "",
-    createdAt: serverTimestamp() as any,
+    createdAt: serverTimestamp(),
     updatedAt: null,
     isEdited: false
   }
 
+  // Only add optional arrays if they exist and have items
+  if (comment.imageUrls && comment.imageUrls.length > 0) {
+    commentData.imageUrls = comment.imageUrls
+  }
+  if (comment.fileAttachments && comment.fileAttachments.length > 0) {
+    commentData.fileAttachments = comment.fileAttachments
+  }
+
   await setDoc(commentRef, commentData)
+
+  // Update task counts
+  const taskRef = doc(db, `workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}`)
+
+  // Build update object with commentCount increment
+  const updateData: Record<string, any> = {
+    commentCount: increment(1)
+  }
+
+  // Also update attachment count if there are any attachments (images + files)
+  const imageCount = comment.imageUrls?.length || 0
+  const fileCount = comment.fileAttachments?.length || 0
+  const totalAttachments = imageCount + fileCount
+
+  if (totalAttachments > 0) {
+    updateData.attachmentCount = increment(totalAttachments)
+  }
+
+  await updateDoc(taskRef, updateData)
+
   return commentRef.id
+}
+
+/**
+ * Count images in HTML content by finding <img> tags
+ */
+function countImagesInHtml(html: string | undefined | null): number {
+  if (!html) return 0
+  const imgMatches = html.match(/<img[^>]*>/gi)
+  return imgMatches ? imgMatches.length : 0
+}
+
+/**
+ * Recalculate and update the attachment count for a task.
+ * Counts: images in description + images in comments + file attachments in comments
+ */
+export async function recalculateTaskAttachmentCount(
+  db: Firestore,
+  workspaceId: string,
+  projectId: string,
+  taskId: string
+): Promise<number> {
+  // Get task document to count description images
+  const taskRef = doc(db, `workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}`)
+  const taskSnap = await getDoc(taskRef)
+
+  let totalCount = 0
+
+  if (taskSnap.exists()) {
+    const taskData = taskSnap.data()
+    // Count images in task description
+    totalCount += countImagesInHtml(taskData.descriptionHtml)
+    // Count task-level assets (files + images attached directly to task)
+    totalCount += (taskData.assets?.length || 0)
+  }
+
+  // Query all comments for the task
+  const commentsRef = collection(db, `workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}/comments`)
+  const snapshot = await getDocs(commentsRef)
+
+  // Sum up all attachments from comments (images + files)
+  snapshot.docs.forEach(docSnap => {
+    const data = docSnap.data()
+    totalCount += (data.imageUrls?.length || 0) + (data.fileAttachments?.length || 0)
+  })
+
+  // Update task document with the count (only if > 0, otherwise set to null to hide the indicator)
+  await setDoc(taskRef, { attachmentCount: totalCount > 0 ? totalCount : null }, { merge: true })
+
+  return totalCount
 }
 
 export async function updateComment(
@@ -2125,18 +2230,33 @@ export async function updateComment(
   taskId: string,
   commentId: string,
   updates: {
-    content: string
-    mentions: MentionData[]
+    content?: string
+    mentions?: MentionData[]
+    imageUrls?: string[]
+    fileAttachments?: FileAttachment[]
   }
 ): Promise<void> {
+  const updateData: Record<string, any> = {
+    updatedAt: serverTimestamp(),
+    isEdited: true
+  }
+
+  if (updates.content !== undefined) {
+    updateData.content = updates.content
+  }
+  if (updates.mentions !== undefined) {
+    updateData.mentions = updates.mentions
+  }
+  if (updates.imageUrls !== undefined) {
+    updateData.imageUrls = updates.imageUrls
+  }
+  if (updates.fileAttachments !== undefined) {
+    updateData.fileAttachments = updates.fileAttachments
+  }
+
   await updateDoc(
     doc(db, `workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}/comments/${commentId}`),
-    {
-      content: updates.content,
-      mentions: updates.mentions,
-      updatedAt: serverTimestamp(),
-      isEdited: true
-    }
+    updateData
   )
 }
 
@@ -2147,10 +2267,32 @@ export async function deleteComment(
   taskId: string,
   commentId: string
 ): Promise<void> {
-  // Hard delete - permanently remove from Firestore
-  await deleteDoc(
-    doc(db, `workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}/comments/${commentId}`)
-  )
+  // 1. Fetch comment to get attachment URLs before deleting
+  const commentRef = doc(db, `workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}/comments/${commentId}`)
+  const commentSnap = await getDoc(commentRef)
+
+  if (commentSnap.exists()) {
+    const comment = commentSnap.data() as CommentDoc
+
+    // 2. Delete images from Firebase Storage
+    const imageUrls = comment.imageUrls || []
+    for (const url of imageUrls) {
+      await deleteImageFromStorage(url)
+    }
+
+    // 3. Delete file attachments from Firebase Storage
+    const fileAttachments = comment.fileAttachments || []
+    for (const file of fileAttachments) {
+      await deleteImageFromStorage(file.url)
+    }
+  }
+
+  // 4. Delete Firestore document
+  await deleteDoc(commentRef)
+
+  // 5. Decrement comment count on task
+  const taskRef = doc(db, `workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}`)
+  await updateDoc(taskRef, { commentCount: increment(-1) })
 }
 
 export async function getComments(
@@ -2441,4 +2583,481 @@ export async function updateTaskRemindersTitle(
     batch.update(reminderDoc.ref, { taskTitle: newTitle })
   })
   await batch.commit()
+}
+
+// -----------------
+// Workspace Tags
+// -----------------
+import type { WorkspaceTagDoc, ProjectTagDoc } from "~/types/tags"
+import { getRandomTagColor } from "./tagColors"
+
+/**
+ * Get or create a workspace tag
+ * Returns the tag with its color, creating it if it doesn't exist
+ */
+export async function getOrCreateWorkspaceTag(
+  workspaceId: string,
+  tagName: string,
+  userId: string,
+  colorKey?: string
+): Promise<WorkspaceTagDoc> {
+  const normalizedName = tagName.toLowerCase().trim()
+  const tagsRef = collection(db, "workspaces", workspaceId, "tags")
+
+  // Check if tag already exists
+  const q = query(tagsRef, where("name", "==", normalizedName))
+  const snapshot = await getDocs(q)
+
+  if (!snapshot.empty) {
+    const existingDoc = snapshot.docs[0]
+    return { id: existingDoc.id, ...existingDoc.data() } as WorkspaceTagDoc
+  }
+
+  // Create new tag with random color if not provided
+  const newTagData = {
+    name: normalizedName,
+    colorKey: colorKey || getRandomTagColor().key,
+    createdAt: serverTimestamp(),
+    createdBy: userId
+  }
+
+  const docRef = await addDoc(tagsRef, newTagData)
+  return {
+    id: docRef.id,
+    ...newTagData,
+    createdAt: Timestamp.now()
+  } as WorkspaceTagDoc
+}
+
+/**
+ * Update a workspace tag's color (creates the tag if it doesn't exist)
+ */
+export async function updateWorkspaceTagColor(
+  workspaceId: string,
+  tagName: string,
+  colorKey: string,
+  userId?: string
+): Promise<void> {
+  const normalizedName = tagName.toLowerCase().trim()
+  const tagsRef = collection(db, "workspaces", workspaceId, "tags")
+
+  const q = query(tagsRef, where("name", "==", normalizedName))
+  const snapshot = await getDocs(q)
+
+  if (!snapshot.empty) {
+    // Update existing tag
+    await updateDoc(snapshot.docs[0].ref, { colorKey })
+  } else if (userId) {
+    // Create new tag with the specified color
+    await addDoc(tagsRef, {
+      name: normalizedName,
+      colorKey,
+      createdAt: serverTimestamp(),
+      createdBy: userId
+    })
+  }
+}
+
+/**
+ * Get all workspace tags
+ */
+export async function getWorkspaceTags(workspaceId: string): Promise<WorkspaceTagDoc[]> {
+  const tagsRef = collection(db, "workspaces", workspaceId, "tags")
+  const snapshot = await getDocs(tagsRef)
+
+  return snapshot.docs.map(doc => ({
+    id: doc.id,
+    ...doc.data()
+  })) as WorkspaceTagDoc[]
+}
+
+/**
+ * Ensure all tags in a list exist in the workspace registry
+ * @deprecated Use ensureProjectTagsExist for new tag creation
+ */
+export async function ensureTagsExist(
+  workspaceId: string,
+  tagNames: string[],
+  userId: string
+): Promise<void> {
+  for (const tagName of tagNames) {
+    await getOrCreateWorkspaceTag(workspaceId, tagName, userId)
+  }
+}
+
+/**
+ * Delete a workspace tag and remove it from ALL tasks across all projects
+ * This is a cascade delete operation
+ */
+export async function deleteWorkspaceTag(
+  workspaceId: string,
+  tagName: string
+): Promise<void> {
+  const normalizedName = tagName.toLowerCase().trim()
+  const tagsRef = collection(db, "workspaces", workspaceId, "tags")
+
+  // Find and delete the tag document
+  const q = query(tagsRef, where("name", "==", normalizedName))
+  const snapshot = await getDocs(q)
+
+  if (!snapshot.empty) {
+    await deleteDoc(snapshot.docs[0].ref)
+    console.log(`Deleted tag "${normalizedName}" from registry`)
+  }
+
+  // Find all tasks with this tag across all projects using collectionGroup
+  try {
+    const tasksQuery = query(
+      collectionGroup(db, "tasks"),
+      where("workspaceId", "==", workspaceId),
+      where("tags", "array-contains", normalizedName)
+    )
+
+    const tasksSnapshot = await getDocs(tasksQuery)
+    console.log(`Found ${tasksSnapshot.size} tasks with tag "${normalizedName}"`)
+
+    if (!tasksSnapshot.empty) {
+      // Remove tag from each task in batches
+      const batch = writeBatch(db)
+      tasksSnapshot.docs.forEach((taskDoc) => {
+        batch.update(taskDoc.ref, { tags: arrayRemove(normalizedName) })
+      })
+      await batch.commit()
+      console.log(`Removed tag "${normalizedName}" from ${tasksSnapshot.size} tasks`)
+    }
+  } catch (error) {
+    console.error("Failed to remove tag from tasks:", error)
+    // This likely means the collectionGroup index is missing
+    throw error // Re-throw so the UI can show an error
+  }
+}
+
+/**
+ * Rename a workspace tag across all tasks
+ * Updates the tag registry and all tasks that use this tag
+ */
+export async function renameWorkspaceTag(
+  workspaceId: string,
+  oldTagName: string,
+  newTagName: string
+): Promise<void> {
+  const normalizedOld = oldTagName.toLowerCase().trim()
+  const normalizedNew = newTagName.toLowerCase().trim()
+
+  if (normalizedOld === normalizedNew) return
+  if (!normalizedNew) throw new Error("Tag name cannot be empty")
+
+  const tagsRef = collection(db, "workspaces", workspaceId, "tags")
+
+  // Check if new name already exists
+  const newNameQuery = query(tagsRef, where("name", "==", normalizedNew))
+  const existingSnapshot = await getDocs(newNameQuery)
+  if (!existingSnapshot.empty) {
+    throw new Error("A tag with this name already exists")
+  }
+
+  // Find the tag document
+  const oldNameQuery = query(tagsRef, where("name", "==", normalizedOld))
+  const snapshot = await getDocs(oldNameQuery)
+
+  if (!snapshot.empty) {
+    // Update the tag document name
+    await updateDoc(snapshot.docs[0].ref, { name: normalizedNew })
+    console.log(`Renamed tag "${normalizedOld}" to "${normalizedNew}" in registry`)
+  }
+
+  // Find all tasks with this tag and update them
+  try {
+    const tasksQuery = query(
+      collectionGroup(db, "tasks"),
+      where("workspaceId", "==", workspaceId),
+      where("tags", "array-contains", normalizedOld)
+    )
+
+    const tasksSnapshot = await getDocs(tasksQuery)
+    console.log(`Found ${tasksSnapshot.size} tasks with tag "${normalizedOld}"`)
+
+    if (!tasksSnapshot.empty) {
+      // Remove old tag name
+      const batch = writeBatch(db)
+      tasksSnapshot.docs.forEach((taskDoc) => {
+        batch.update(taskDoc.ref, {
+          tags: arrayRemove(normalizedOld)
+        })
+      })
+      await batch.commit()
+
+      // Add new tag name
+      const batch2 = writeBatch(db)
+      tasksSnapshot.docs.forEach((taskDoc) => {
+        batch2.update(taskDoc.ref, {
+          tags: arrayUnion(normalizedNew)
+        })
+      })
+      await batch2.commit()
+      console.log(`Renamed tag in ${tasksSnapshot.size} tasks`)
+    }
+  } catch (error) {
+    console.error("Failed to rename tag in tasks:", error)
+    throw error
+  }
+}
+
+// -----------------
+// Project Tags
+// -----------------
+
+/**
+ * Get or create a project tag
+ * Project tags are scoped to a single project and can be created by any member
+ */
+export async function getOrCreateProjectTag(
+  workspaceId: string,
+  projectId: string,
+  tagName: string,
+  userId: string,
+  colorKey?: string
+): Promise<ProjectTagDoc> {
+  const normalizedName = tagName.toLowerCase().trim()
+  const tagsRef = collection(
+    db,
+    "workspaces",
+    workspaceId,
+    "projects",
+    projectId,
+    "tags"
+  )
+
+  // Check if tag already exists
+  const q = query(tagsRef, where("name", "==", normalizedName))
+  const snapshot = await getDocs(q)
+
+  if (!snapshot.empty) {
+    const existingDoc = snapshot.docs[0]
+    return { id: existingDoc.id, ...existingDoc.data() } as ProjectTagDoc
+  }
+
+  // Create new tag with random color if not provided
+  const newTagData = {
+    name: normalizedName,
+    colorKey: colorKey || getRandomTagColor().key,
+    createdAt: serverTimestamp(),
+    createdBy: userId,
+    projectId
+  }
+
+  const docRef = await addDoc(tagsRef, newTagData)
+  return {
+    id: docRef.id,
+    ...newTagData,
+    createdAt: Timestamp.now()
+  } as ProjectTagDoc
+}
+
+/**
+ * Get all tags for a project
+ */
+export async function getProjectTags(
+  workspaceId: string,
+  projectId: string
+): Promise<ProjectTagDoc[]> {
+  const tagsRef = collection(
+    db,
+    "workspaces",
+    workspaceId,
+    "projects",
+    projectId,
+    "tags"
+  )
+  const snapshot = await getDocs(tagsRef)
+
+  return snapshot.docs.map((doc) => ({
+    id: doc.id,
+    ...doc.data()
+  })) as ProjectTagDoc[]
+}
+
+/**
+ * Update a project tag's color
+ */
+export async function updateProjectTagColor(
+  workspaceId: string,
+  projectId: string,
+  tagName: string,
+  colorKey: string,
+  userId?: string
+): Promise<void> {
+  const normalizedName = tagName.toLowerCase().trim()
+  const tagsRef = collection(
+    db,
+    "workspaces",
+    workspaceId,
+    "projects",
+    projectId,
+    "tags"
+  )
+
+  const q = query(tagsRef, where("name", "==", normalizedName))
+  const snapshot = await getDocs(q)
+
+  if (!snapshot.empty) {
+    await updateDoc(snapshot.docs[0].ref, { colorKey })
+  } else if (userId) {
+    // Create new tag with the specified color
+    await addDoc(tagsRef, {
+      name: normalizedName,
+      colorKey,
+      createdAt: serverTimestamp(),
+      createdBy: userId,
+      projectId
+    })
+  }
+}
+
+/**
+ * Delete a project tag and remove it from tasks within that project only
+ */
+export async function deleteProjectTag(
+  workspaceId: string,
+  projectId: string,
+  tagName: string
+): Promise<void> {
+  const normalizedName = tagName.toLowerCase().trim()
+  const tagsRef = collection(
+    db,
+    "workspaces",
+    workspaceId,
+    "projects",
+    projectId,
+    "tags"
+  )
+
+  // Find and delete the tag document
+  const q = query(tagsRef, where("name", "==", normalizedName))
+  const snapshot = await getDocs(q)
+
+  if (snapshot.empty) return
+
+  // Delete the tag document
+  await deleteDoc(snapshot.docs[0].ref)
+
+  // Find all tasks in this project with this tag
+  const tasksRef = collection(
+    db,
+    "workspaces",
+    workspaceId,
+    "projects",
+    projectId,
+    "tasks"
+  )
+  const tasksQuery = query(
+    tasksRef,
+    where("tags", "array-contains", normalizedName)
+  )
+  const tasksSnapshot = await getDocs(tasksQuery)
+
+  if (tasksSnapshot.empty) return
+
+  // Remove tag from each task
+  const batch = writeBatch(db)
+  tasksSnapshot.docs.forEach((taskDoc) => {
+    batch.update(taskDoc.ref, { tags: arrayRemove(normalizedName) })
+  })
+  await batch.commit()
+}
+
+/**
+ * Rename a project-scoped tag.
+ * Updates the tag registry and cascades the change to all tasks in the project.
+ */
+export async function renameProjectTag(
+  workspaceId: string,
+  projectId: string,
+  oldTagName: string,
+  newTagName: string
+): Promise<void> {
+  const normalizedOld = oldTagName.toLowerCase().trim()
+  const normalizedNew = newTagName.toLowerCase().trim()
+
+  if (normalizedOld === normalizedNew) return
+  if (!normalizedNew) throw new Error("Tag name cannot be empty")
+
+  const tagsRef = collection(
+    db,
+    "workspaces",
+    workspaceId,
+    "projects",
+    projectId,
+    "tags"
+  )
+
+  // Check if new name already exists
+  const newNameQuery = query(tagsRef, where("name", "==", normalizedNew))
+  const existingSnapshot = await getDocs(newNameQuery)
+  if (!existingSnapshot.empty) {
+    throw new Error("A tag with this name already exists")
+  }
+
+  // Find the tag document
+  const oldNameQuery = query(tagsRef, where("name", "==", normalizedOld))
+  const snapshot = await getDocs(oldNameQuery)
+
+  if (!snapshot.empty) {
+    // Update the tag document name
+    await updateDoc(snapshot.docs[0].ref, { name: normalizedNew })
+    console.log(`Renamed project tag "${normalizedOld}" to "${normalizedNew}" in registry`)
+  }
+
+  // Find all tasks in this project with this tag and update them
+  const tasksRef = collection(
+    db,
+    "workspaces",
+    workspaceId,
+    "projects",
+    projectId,
+    "tasks"
+  )
+  const tasksQuery = query(
+    tasksRef,
+    where("tags", "array-contains", normalizedOld)
+  )
+  const tasksSnapshot = await getDocs(tasksQuery)
+
+  console.log(`Found ${tasksSnapshot.size} tasks with tag "${normalizedOld}"`)
+
+  if (!tasksSnapshot.empty) {
+    // Remove old tag name
+    const batch = writeBatch(db)
+    tasksSnapshot.docs.forEach((taskDoc) => {
+      batch.update(taskDoc.ref, {
+        tags: arrayRemove(normalizedOld)
+      })
+    })
+    await batch.commit()
+
+    // Add new tag name
+    const batch2 = writeBatch(db)
+    tasksSnapshot.docs.forEach((taskDoc) => {
+      batch2.update(taskDoc.ref, {
+        tags: arrayUnion(normalizedNew)
+      })
+    })
+    await batch2.commit()
+    console.log(`Renamed tag in ${tasksSnapshot.size} tasks`)
+  }
+}
+
+/**
+ * Ensure all tags in a list exist in the project's tag registry
+ * Creates any missing tags with random colors at the project level
+ */
+export async function ensureProjectTagsExist(
+  workspaceId: string,
+  projectId: string,
+  tagNames: string[],
+  userId: string
+): Promise<void> {
+  for (const tagName of tagNames) {
+    await getOrCreateProjectTag(workspaceId, projectId, tagName, userId)
+  }
 }

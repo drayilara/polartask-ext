@@ -15,6 +15,7 @@ export type InAppNotificationType =
   | "task_comment_mentioned" // User was @mentioned in a comment
   | "task_comment_edited"   // Comment was edited (after grace period)
   | "task_comment_deleted"  // Comment was deleted (after grace period)
+  | "task_description_mentioned" // User was @mentioned in task description
 
 // Change detail for task updates
 export type ChangeDetail = {

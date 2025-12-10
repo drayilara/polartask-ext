@@ -29,6 +29,7 @@ export type UseTaskFiltersReturn = {
   setHasSubtasks: (value: boolean | null) => void
   setHasLinks: (value: boolean | null) => void
   setHasEmails: (value: boolean | null) => void
+  setHasComments: (value: boolean | null) => void
 
   // Hierarchical project-status filters (My Tasks view only)
   toggleProjectStatusCombo: (projectId: string, status?: string) => void
@@ -165,6 +166,10 @@ export function useTaskFilters(): UseTaskFiltersReturn {
 
   const setHasEmails = useCallback((value: boolean | null) => {
     setFilters((prev) => ({ ...prev, hasEmails: value }))
+  }, [])
+
+  const setHasComments = useCallback((value: boolean | null) => {
+    setFilters((prev) => ({ ...prev, hasComments: value }))
   }, [])
 
   // Hierarchical project-status filters
@@ -318,6 +323,7 @@ export function useTaskFilters(): UseTaskFiltersReturn {
       setHasSubtasks,
       setHasLinks,
       setHasEmails,
+      setHasComments,
       toggleProjectStatusCombo,
       isProjectSelected,
       isProjectStatusSelected,
@@ -344,6 +350,7 @@ export function useTaskFilters(): UseTaskFiltersReturn {
       setHasSubtasks,
       setHasLinks,
       setHasEmails,
+      setHasComments,
       toggleProjectStatusCombo,
       isProjectSelected,
       isProjectStatusSelected,

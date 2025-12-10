@@ -3,15 +3,26 @@ import { useState, useEffect, useMemo, useRef } from "react"
 import { Disclosure } from "@headlessui/react"
 import { Drawer } from "./Drawer"
 import { useUser } from "~/hooks/useUser"
+import { useCombinedMembers } from "~/hooks/useCombinedMembers"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
 import { useTimezone } from "~/hooks/useTimezone"
+import { useToast } from "~/hooks/useToast"
 import { useTaskReminders, useNewTaskReminders } from "~/hooks/useTaskReminders"
 import type { TaskStatus, TaskPriority, SubtaskDoc, LinkDoc, MailAttachmentDoc, TaskDoc, StatusDefinition, ProjectDoc } from "~/utils/db"
 import { DEFAULT_STATUSES } from "~/utils/db"
-import { getTagColor } from "~/utils/tagColors"
+import TagInput from "./TagInput"
+import type { TagWithColor } from "~/types/tags"
+import { updateProjectTagColor } from "~/utils/db"
 import { CommentsSection } from "./CommentsSection"
+import { PendingCommentsSection } from "./PendingCommentsSection"
 import { ReminderPicker } from "./ReminderPicker"
 import { ReminderList } from "./ReminderList"
+import RichTextEditor from "./RichTextEditor"
+import { deltaToHtml } from "~/utils/richTextHelpers"
+import type { PendingComment, MentionData, FileAttachment } from "~/types/comments"
+import { useImageUpload } from "~/hooks/useImageUpload"
+import { useFileUpload, formatFileSize, isImageFile, isPdfFile } from "~/hooks/useFileUpload"
+import ImageLightbox from "./ImageLightbox"
 // Tag registry sync now happens automatically in db.ts task CRUD operations
 
 /* ---------- Keyframe Animations ---------- */
@@ -59,9 +70,21 @@ const migratePriority = (priority: any): TaskPriority => {
   return map[priority] || "standard"
 }
 
+// Extract domain from URL for link previews
+function getDomain(url: string): string {
+  try {
+    const urlObj = new URL(url)
+    return urlObj.hostname.replace(/^www\./, '')
+  } catch {
+    return url
+  }
+}
+
 type TaskFormData = {
   title: string
   description: string
+  descriptionHtml?: string
+  descriptionMentions?: MentionData[]  // Users mentioned in description
   priority: TaskPriority
   status: TaskStatus
   color: string | null
@@ -75,6 +98,7 @@ type TaskFormData = {
   assignees: string[]
   tags: string[]
   pendingReminders?: Array<{ fireAt: Date }> // Reminders to create after task is created
+  pendingComments?: PendingComment[] // Comments to create after task is created
 }
 
 type CreateTaskDrawerProps = {
@@ -86,7 +110,7 @@ type CreateTaskDrawerProps = {
   defaultProjectId?: string | null // Pre-selected project
   projectName?: string // Direct project name (used when projects array not available)
   statuses?: StatusDefinition[] // Optional status definitions (dynamic system)
-  availableTags?: string[] // Available tags for autocomplete
+  availableTags?: TagWithColor[] // Available tags for autocomplete with colors
   onClose: () => void
   onCreate: (data: TaskFormData & { projectId?: string }) => Promise<void>
   onUpdate?: (taskId: string, data: Partial<TaskFormData>) => Promise<void>
@@ -109,8 +133,8 @@ export default function CreateTaskDrawer({
   onCreateProject
 }: CreateTaskDrawerProps) {
   const { userDoc } = useUser()
-  const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
   const timezone = useTimezone(userDoc?.uid, userDoc?.activeWorkspaceId)
+  const { showToast } = useToast()
 
   // Store the task ID in state when editing
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null)
@@ -118,6 +142,13 @@ export default function CreateTaskDrawer({
 
   // Project selection for My Tasks view (when creating new task)
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null)
+
+  // Get effective project ID for board members: edit mode uses task's project, otherwise use selected/default
+  const effectiveProjectId = task?.projectId || selectedProjectId || defaultProjectId || null
+  const { members } = useCombinedMembers(userDoc?.activeWorkspaceId, effectiveProjectId)
+
+  // Get workspace members to find user's active project
+  const { members: workspaceMembers } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
 
   // Get project name for the current task (needed for reminders)
   // Priority: 1) Direct projectName prop, 2) Look up from projects array by task or selected, 3) Fallback
@@ -183,6 +214,8 @@ export default function CreateTaskDrawer({
 
   const [title, setTitle] = useState("")
   const [description, setDescription] = useState("")
+  const [descriptionHtml, setDescriptionHtml] = useState<string | undefined>()
+  const [descriptionMentions, setDescriptionMentions] = useState<MentionData[]>([])
   const [priority, setPriority] = useState<TaskPriority>("standard")
   const [taskStatus, setTaskStatus] = useState<TaskStatus>(status)
   const [color, setColor] = useState<string | null>(null)
@@ -206,9 +239,7 @@ export default function CreateTaskDrawer({
 
   // Tags state
   const [tags, setTags] = useState<string[]>([])
-  const [tagInput, setTagInput] = useState("")
-  const [showTagSuggestions, setShowTagSuggestions] = useState(false)
-  const [tagSuggestions, setTagSuggestions] = useState<string[]>([])
+  const [showWorkspaceTags, setShowWorkspaceTags] = useState(false)
 
   // Date/Time state
   const [startDate, setStartDate] = useState<string>("")
@@ -227,6 +258,20 @@ export default function CreateTaskDrawer({
   // Mail attachments
   const [mailAttachments, setMailAttachments] = useState<MailAttachmentDoc[]>([])
 
+  // Task-level assets (files/images attached directly to task)
+  const [assets, setAssets] = useState<FileAttachment[]>([])
+  const [isUploadingAsset, setIsUploadingAsset] = useState(false)
+  const [isDraggingAsset, setIsDraggingAsset] = useState(false)
+  const assetInputRef = useRef<HTMLInputElement>(null)
+  const [assetLightbox, setAssetLightbox] = useState<{ images: string[]; index: number } | null>(null)
+
+  // Upload hooks for assets
+  const { upload: uploadImage } = useImageUpload({ maxSizeMB: 10, maxDimension: 2000, skipResize: true })
+  const { upload: uploadFile } = useFileUpload({ maxSizeMB: 100 })
+
+  // Pending comments for create mode (stored until task is created)
+  const [pendingComments, setPendingComments] = useState<PendingComment[]>([])
+
   // Initialize fields when task prop changes (for edit mode)
   // For create mode, fields maintain their state naturally since component stays mounted
   useEffect(() => {
@@ -235,6 +280,13 @@ export default function CreateTaskDrawer({
       setEditingTaskId(task.id)
       setTitle(task.title || "")
       setDescription(task.description || "")
+      // Support legacy data: descriptionHtml > descriptionDelta > plain description
+      setDescriptionHtml(
+        task.descriptionHtml ||
+        (task.descriptionDelta ? deltaToHtml(task.descriptionDelta) : null) ||
+        (task.description ? `<p>${task.description.replace(/\n/g, '</p><p>')}</p>` : undefined)
+      )
+      setDescriptionMentions(task.descriptionMentions || [])
       setPriority(migratePriority(task.priority))
       setTaskStatus(task.status || status)
       setColor(task.color || null)
@@ -247,16 +299,31 @@ export default function CreateTaskDrawer({
       setAssignees(task.assignees || [])
       setLinks(task.links || [])
       setMailAttachments(task.mailAttachments || [])
+      setAssets(task.assets || [])
       setSelectedProjectId(task.projectId || null)
     }
   }, [task, status])
 
-  // Update project selection when defaultProjectId changes (for newly created projects)
+  // Auto-select project when creating new task in My Tasks view
   useEffect(() => {
-    if (defaultProjectId && open && !task) {
-      setSelectedProjectId(defaultProjectId)
+    if (open && !task && projects && projects.length > 0) {
+      if (defaultProjectId) {
+        // Use the filtered project if exactly one is selected
+        setSelectedProjectId(defaultProjectId)
+      } else if (!selectedProjectId) {
+        // Try to use user's active project first
+        const currentUserMember = workspaceMembers.find((m) => m.userId === userDoc?.uid)
+        const activeProjectId = currentUserMember?.activeProjectId
+
+        if (activeProjectId && projects.some((p) => p.id === activeProjectId)) {
+          setSelectedProjectId(activeProjectId)
+        } else {
+          // Fallback to first project
+          setSelectedProjectId(projects[0].id)
+        }
+      }
     }
-  }, [defaultProjectId, open, task])
+  }, [defaultProjectId, open, task, projects, selectedProjectId, workspaceMembers, userDoc?.uid])
 
   // Update taskStatus when status prop changes in create mode
   useEffect(() => {
@@ -265,6 +332,13 @@ export default function CreateTaskDrawer({
       setTaskStatus(status)
     }
   }, [status, task, open])
+
+  // Auto-assign current user when creating a new task
+  useEffect(() => {
+    if (open && !task && userDoc?.uid) {
+      setAssignees([userDoc.uid])
+    }
+  }, [open, task, userDoc?.uid])
 
   // Compute available statuses based on selected project (My Tasks view)
   const availableStatuses = useMemo(() => {
@@ -343,37 +417,6 @@ export default function CreateTaskDrawer({
 
     setSubtasks(reordered)
   }
-
-  // Tag handlers
-  const addTag = async (tagToAdd?: string) => {
-    const tag = (tagToAdd || tagInput).trim().toLowerCase()
-    if (!tag) return
-    if (!tags.includes(tag)) {
-      setTags([...tags, tag])
-      // Tag will be automatically registered in registry when task is created/updated
-    }
-    setTagInput("")
-    setShowTagSuggestions(false)
-  }
-
-  const removeTag = (tag: string) => {
-    setTags(tags.filter((t) => t !== tag))
-  }
-
-  // Filter tag suggestions based on input
-  useEffect(() => {
-    if (tagInput.trim()) {
-      const input = tagInput.trim().toLowerCase()
-      const filtered = availableTags.filter(
-        tag => tag.toLowerCase().includes(input) && !tags.includes(tag)
-      )
-      setTagSuggestions(filtered.slice(0, 5)) // Limit to 5 suggestions
-      setShowTagSuggestions(filtered.length > 0)
-    } else {
-      setShowTagSuggestions(false)
-      setTagSuggestions([])
-    }
-  }, [tagInput, availableTags, tags])
 
   // Assignee handlers
   const toggleAssignee = (userId: string) => {
@@ -534,15 +577,20 @@ export default function CreateTaskDrawer({
     try {
       if (isEditMode && editingTaskId && onUpdate) {
         // Update existing task
+        // Note: Use empty array [] instead of undefined for descriptionMentions
+        // Firestore rejects undefined values in setDoc
         await onUpdate(editingTaskId, {
           title: title.trim(),
           description: description.trim(),
+          descriptionHtml,
+          descriptionMentions,
           priority,
           status: taskStatus,
           color,
           subtasks,
           links,
           mailAttachments,
+          assets,
           startDate: startDate ? new Date(startDate) : null,
           startTime: startTime || null,
           endDate: endDate ? new Date(endDate) : null,
@@ -555,12 +603,15 @@ export default function CreateTaskDrawer({
         await onCreate({
           title: title.trim(),
           description: description.trim(),
+          descriptionHtml,
+          descriptionMentions: descriptionMentions.length > 0 ? descriptionMentions : undefined,
           priority,
           status: taskStatus,
           color,
           subtasks,
           links,
           mailAttachments,
+          assets: assets.length > 0 ? assets : undefined,
           startDate: startDate ? new Date(startDate) : null,
           startTime: startTime || null,
           endDate: endDate ? new Date(endDate) : null,
@@ -570,6 +621,9 @@ export default function CreateTaskDrawer({
           projectId: selectedProjectId || undefined,
           pendingReminders: pendingReminders.length > 0
             ? pendingReminders.map((r) => ({ fireAt: r.fireAt }))
+            : undefined,
+          pendingComments: pendingComments.length > 0
+            ? pendingComments
             : undefined
         })
       }
@@ -577,12 +631,13 @@ export default function CreateTaskDrawer({
       setEditingTaskId(null)
       setTitle("")
       setDescription("")
+      setDescriptionHtml(undefined)
+      setDescriptionMentions([])
       setPriority("standard")
       setColor(null)
       setSubtasks([])
       setSubtaskInput("")
       setTags([])
-      setTagInput("")
       setStartDate("")
       setStartTime("")
       setEndDate("")
@@ -591,11 +646,18 @@ export default function CreateTaskDrawer({
       setLinks([])
       setLinkTitle("")
       setLinkUrl("")
+      setAssets([])
       setSelectedProjectId(null)
       clearPendingReminders()
+      setPendingComments([])
       onClose()
     } catch (error) {
       console.error(isEditMode ? "Failed to update task:" : "Failed to create task:", error)
+      showToast({
+        type: "error",
+        message: isEditMode ? "Failed to update task. Please try again." : "Failed to create task. Please try again.",
+        duration: 4000
+      })
     } finally {
       setIsSubmitting(false)
     }
@@ -606,12 +668,13 @@ export default function CreateTaskDrawer({
       setEditingTaskId(null)
       setTitle("")
       setDescription("")
+      setDescriptionHtml(undefined)
+      setDescriptionMentions([])
       setPriority("standard")
       setColor(null)
       setSubtasks([])
       setSubtaskInput("")
       setTags([])
-      setTagInput("")
       setStartDate("")
       setStartTime("")
       setEndDate("")
@@ -620,12 +683,125 @@ export default function CreateTaskDrawer({
       setLinks([])
       setLinkTitle("")
       setLinkUrl("")
+      setAssets([])
       setSelectedProjectId(null)
       setCopiedLinkId(null)
       clearPendingReminders()
+      setPendingComments([])
       onClose()
     }
   }
+
+  // Asset upload handlers
+  const handleAssetUpload = async (files: File[]) => {
+    if (files.length === 0) return
+
+    setIsUploadingAsset(true)
+    const workspaceId = userDoc?.activeWorkspaceId
+    const taskId = task?.id || `new_${Date.now()}`
+
+    try {
+      for (const file of files) {
+        const filename = `${Date.now()}_${Math.random().toString(36).slice(2)}_${file.name.replace(/[^a-zA-Z0-9.-]/g, '_')}`
+        const path = `workspaces/${workspaceId}/tasks/${taskId}/assets/${filename}`
+
+        if (isImageFile(file)) {
+          // For images, upload and create FileAttachment with full metadata
+          const url = await uploadImage(file, path)
+          const newAsset: FileAttachment = {
+            url,
+            name: file.name,
+            size: file.size,
+            type: file.type
+          }
+          setAssets(prev => [...prev, newAsset])
+        } else {
+          // For other files, useFileUpload already returns FileAttachment
+          const fileAttachment = await uploadFile(file, path)
+          setAssets(prev => [...prev, fileAttachment])
+        }
+      }
+    } catch (error: any) {
+      console.error("Failed to upload asset:", error)
+      showToast({
+        type: "error",
+        message: error?.message || "Failed to upload file. Please try again.",
+        duration: 4000
+      })
+    } finally {
+      setIsUploadingAsset(false)
+    }
+  }
+
+  const handleAssetFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files
+    if (files) {
+      handleAssetUpload(Array.from(files))
+    }
+    // Reset input so same file can be selected again
+    e.target.value = ""
+  }
+
+  const handleAssetDragOver = (e: React.DragEvent) => {
+    e.preventDefault()
+    setIsDraggingAsset(true)
+  }
+
+  const handleAssetDragLeave = (e: React.DragEvent) => {
+    e.preventDefault()
+    setIsDraggingAsset(false)
+  }
+
+  const handleAssetDrop = (e: React.DragEvent) => {
+    e.preventDefault()
+    setIsDraggingAsset(false)
+    const files = Array.from(e.dataTransfer.files)
+    handleAssetUpload(files)
+  }
+
+  const handleRemoveAsset = (index: number) => {
+    setAssets(prev => prev.filter((_, i) => i !== index))
+  }
+
+  // Get file icon based on MIME type
+  const getFileIcon = (type: string) => {
+    if (type === 'application/pdf') {
+      return (
+        <svg className="w-4 h-4 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
+        </svg>
+      )
+    }
+    if (type.includes('word') || type.includes('document')) {
+      return (
+        <svg className="w-4 h-4 text-blue-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+        </svg>
+      )
+    }
+    if (type.includes('sheet') || type.includes('excel')) {
+      return (
+        <svg className="w-4 h-4 text-green-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 17V7m0 10a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2h2a2 2 0 012 2m0 10a2 2 0 002 2h2a2 2 0 002-2M9 7a2 2 0 012-2h2a2 2 0 012 2m0 10V7m0 10a2 2 0 002 2h2a2 2 0 002-2V7a2 2 0 00-2-2h-2a2 2 0 00-2 2" />
+        </svg>
+      )
+    }
+    if (type.includes('zip') || type.includes('rar') || type.includes('archive')) {
+      return (
+        <svg className="w-4 h-4 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4" />
+        </svg>
+      )
+    }
+    return (
+      <svg className="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
+      </svg>
+    )
+  }
+
+  // Get image assets for lightbox
+  const imageAssets = assets.filter(a => isImageFile(a))
 
   // Calculate subtask progress
   const subtaskProgress = useMemo(() => {
@@ -691,7 +867,7 @@ export default function CreateTaskDrawer({
           {projects && !isEditMode && (
             <label className="block">
               <span className="text-sm font-medium text-slate-700 mb-1 flex items-center gap-1.5">
-                Project
+                Board
                 <span className="text-rose-500">*</span>
               </span>
               <select
@@ -700,7 +876,7 @@ export default function CreateTaskDrawer({
                 className="w-full bg-white text-sm text-slate-900 outline-none border-2 border-indigo-400 rounded-xl px-3 py-2 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all"
                 required
               >
-                <option value="">Select a project...</option>
+                <option value="">Select a board...</option>
                 {projects.map((project) => (
                   <option key={project.id} value={project.id}>
                     {project.name}
@@ -711,16 +887,28 @@ export default function CreateTaskDrawer({
           )}
 
           {/* Description */}
-          <label className="grid gap-1">
+          <div className="grid gap-1">
             <span className="text-sm font-medium text-slate-700">Description</span>
-            <textarea
-              name="description"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
+            <RichTextEditor
+              value={descriptionHtml}
+              onChange={(html, plainText, mentions) => {
+                setDescriptionHtml(html)
+                setDescription(plainText) // Keep plain text for backward compatibility
+                setDescriptionMentions(mentions) // Track mentions for notifications
+              }}
               placeholder="Add more context..."
-              className="min-h-[104px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400"
+              minHeight="400px"
+              workspaceId={userDoc?.activeWorkspaceId}
+              members={members
+                .filter(m => m.userId !== userDoc?.uid) // Exclude current user - can't mention yourself
+                .map(m => ({
+                  userId: m.userId,
+                  displayName: m.displayName || m.email || "Unknown",
+                  email: m.email,
+                  photoURL: m.photoURL
+                }))}
             />
-          </label>
+          </div>
 
           {/* Subtasks Section */}
           <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
@@ -960,7 +1148,7 @@ export default function CreateTaskDrawer({
                 className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400 disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
               >
                 {availableStatuses.length === 0 ? (
-                  <option value="">Select a project first</option>
+                  <option value="">Select a board first</option>
                 ) : (
                   availableStatuses.sort((a, b) => a.order - b.order).map((statusDef) => (
                     <option key={statusDef.id} value={statusDef.id}>
@@ -971,6 +1159,126 @@ export default function CreateTaskDrawer({
               </select>
             </label>
           </div>
+
+          {/* Assets Section */}
+          <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+            <h3 className="text-sm font-medium text-slate-700 mb-2">
+              Assets{" "}
+              {assets.length > 0 && (
+                <span className="text-xs text-slate-500 font-normal">({assets.length})</span>
+              )}
+            </h3>
+
+            {/* Drop zone */}
+            <div
+              onDragOver={handleAssetDragOver}
+              onDragLeave={handleAssetDragLeave}
+              onDrop={handleAssetDrop}
+              onClick={() => assetInputRef.current?.click()}
+              className={`border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition-colors ${
+                isDraggingAsset
+                  ? "border-indigo-400 bg-indigo-50"
+                  : "border-slate-200 hover:border-slate-300 hover:bg-slate-50"
+              }`}
+            >
+              <input
+                ref={assetInputRef}
+                type="file"
+                multiple
+                accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip,.rar,.csv,.json,.xml,.md,.rtf,.pages,.numbers,.key"
+                onChange={handleAssetFileSelect}
+                className="hidden"
+              />
+              {isUploadingAsset ? (
+                <div className="flex items-center justify-center gap-2 text-slate-500">
+                  <svg className="w-5 h-5 animate-spin" fill="none" viewBox="0 0 24 24">
+                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                  </svg>
+                  <span className="text-sm">Uploading...</span>
+                </div>
+              ) : (
+                <div className="flex flex-col items-center gap-1 text-slate-500">
+                  <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
+                  </svg>
+                  <span className="text-sm">Click or drag files to upload</span>
+                  <span className="text-xs text-slate-400">Images, PDFs, documents up to 100MB</span>
+                </div>
+              )}
+            </div>
+
+            {/* Asset previews */}
+            {assets.length > 0 && (
+              <div className="mt-3 space-y-2">
+                {/* Image assets - grid layout */}
+                {imageAssets.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {assets.map((asset, index) => (
+                      isImageFile(asset) && (
+                        <div key={index} className="relative group">
+                          <img
+                            src={asset.url}
+                            alt={asset.name}
+                            className="h-16 w-auto rounded-lg border border-slate-200 cursor-zoom-in hover:opacity-90 transition-opacity"
+                            onClick={() => {
+                              const imageIndex = imageAssets.findIndex(img => img.url === asset.url)
+                              setAssetLightbox({ images: imageAssets.map(img => img.url), index: imageIndex })
+                            }}
+                          />
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              handleRemoveAsset(index)
+                            }}
+                            className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-slate-700 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+                            type="button"
+                          >
+                            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                            </svg>
+                          </button>
+                        </div>
+                      )
+                    ))}
+                  </div>
+                )}
+
+                {/* Non-image assets - list layout */}
+                {assets.filter(a => !isImageFile(a)).map((asset, idx) => {
+                  const actualIndex = assets.findIndex(a => a.url === asset.url)
+                  return (
+                    <div
+                      key={actualIndex}
+                      className="flex items-center gap-2 px-2.5 py-2 rounded-lg border border-slate-200 bg-slate-50 group"
+                    >
+                      {getFileIcon(asset.type)}
+                      <a
+                        href={asset.url}
+                        target={isPdfFile(asset) ? "_blank" : undefined}
+                        download={!isPdfFile(asset) ? asset.name : undefined}
+                        rel="noopener noreferrer"
+                        className="flex-1 text-sm text-slate-700 truncate hover:text-indigo-600 hover:underline"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {asset.name}
+                      </a>
+                      <span className="text-xs text-slate-400">{formatFileSize(asset.size)}</span>
+                      <button
+                        onClick={() => handleRemoveAsset(actualIndex)}
+                        className="p-1 rounded hover:bg-slate-200 text-slate-400 hover:text-slate-600 opacity-0 group-hover:opacity-100 transition-opacity"
+                        type="button"
+                      >
+                        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                        </svg>
+                      </button>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </section>
 
           {/* Card Color */}
           <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
@@ -1001,92 +1309,90 @@ export default function CreateTaskDrawer({
 
           {/* Tags */}
           <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
-            <h3 className="text-sm font-medium text-slate-700">Tags</h3>
-            <div className="mt-2 relative">
-              <div className="flex items-center gap-2">
-                <input
-                  value={tagInput}
-                  onChange={(e) => setTagInput(e.target.value)}
-                  placeholder="Add a tag..."
-                  className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-400"
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault()
-                      if (showTagSuggestions && tagSuggestions.length > 0) {
-                        addTag(tagSuggestions[0]) // Select first suggestion on Enter
-                      } else {
-                        addTag()
-                      }
-                    } else if (e.key === "Escape") {
-                      setShowTagSuggestions(false)
-                    }
-                  }}
-                  onFocus={() => {
-                    if (tagInput.trim() && tagSuggestions.length > 0) {
-                      setShowTagSuggestions(true)
-                    }
-                  }}
-                  onBlur={() => {
-                    // Delay to allow click on suggestions
-                    setTimeout(() => setShowTagSuggestions(false), 200)
-                  }}
-                />
-                <button
-                  onClick={() => addTag()}
-                  disabled={!tagInput.trim()}
-                  className="px-3 py-2 text-sm bg-indigo-50 text-indigo-700 rounded-xl hover:bg-indigo-100 disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-d1"
-                  type="button"
-                >
-                  Add
-                </button>
-              </div>
+            <h3 className="text-sm font-medium text-slate-700 mb-2">Tags</h3>
 
-              {/* Tag suggestions dropdown */}
-              {showTagSuggestions && (
-                <div className="absolute top-full mt-1 left-0 right-0 bg-white border border-slate-200 rounded-xl shadow-lg z-10 overflow-hidden">
-                  {tagSuggestions.map((suggestion, index) => {
-                    const tagColor = getTagColor(suggestion)
-                    return (
-                      <button
-                        key={suggestion}
-                        type="button"
-                        className={`w-full px-3 py-2 text-sm text-left hover:bg-slate-50 flex items-center gap-2 ${index === 0 ? 'bg-slate-50' : ''
-                          }`}
-                        onClick={() => addTag(suggestion)}
-                      >
-                        <span className={`inline-flex px-2 py-0.5 text-[11px] rounded-full ${tagColor.bg} ${tagColor.text} ring-1 ${tagColor.border}`}>
-                          {suggestion}
-                        </span>
-                        <span className="text-slate-400 text-xs">Click to add</span>
-                      </button>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {tags.map((tag) => {
-                const tagColor = getTagColor(tag)
-                return (
-                  <span
-                    key={tag}
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] rounded-full ${tagColor.bg} ${tagColor.text} ring-1 ${tagColor.border}`}
+            <TagInput
+              tags={tags}
+              onChange={setTags}
+              availableTags={availableTags}
+              workspaceId={userDoc?.activeWorkspaceId || ""}
+              userId={userDoc?.uid || ""}
+              onTagColorChange={async (tagName, colorKey) => {
+                const projectId = selectedProjectId || task?.projectId
+                if (userDoc?.activeWorkspaceId && userDoc?.uid && projectId) {
+                  const normalizedName = tagName.toLowerCase().trim()
+
+                  // Check if this is a workspace tag (can't edit from here)
+                  const isWorkspaceTag = availableTags.find(
+                    t => t.name === normalizedName && t.scope === "workspace"
+                  )
+                  if (isWorkspaceTag) return
+
+                  // Only update color for tags that already exist in the registry
+                  // New tags will be created when the task is saved (via ensureProjectTagsExist)
+                  const existingTag = availableTags.find(t => t.name === normalizedName)
+                  if (existingTag) {
+                    await updateProjectTagColor(userDoc.activeWorkspaceId, projectId, tagName, colorKey, userDoc.uid)
+                  }
+                }
+              }}
+              placeholder="Add a tag..."
+            />
+
+            {/* Workspace Tags Quick Add - below TagInput with spacing */}
+            {availableTags.filter(t => t.scope === "workspace").length > 0 && (
+              <div className="mt-3 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowWorkspaceTags(!showWorkspaceTags)}
+                  className="flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-700 transition-colors"
+                >
+                  <svg
+                    className={`w-3 h-3 transition-transform duration-150 ${showWorkspaceTags ? 'rotate-90' : ''}`}
+                    fill="none"
+                    stroke="currentColor"
+                    viewBox="0 0 24 24"
                   >
-                    {tag}
-                    <button
-                      onClick={() => removeTag(tag)}
-                      className="hover:opacity-80 transition-opacity"
-                      type="button"
-                      aria-label="Remove tag"
-                    >
-                      <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                      </svg>
-                    </button>
-                  </span>
-                )
-              })}
-            </div>
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                  </svg>
+                  <span>Add workspace tag</span>
+                </button>
+
+                {showWorkspaceTags && (
+                  <div className="mt-2">
+                    <p className="text-[11px] text-slate-400 mb-2">
+                      Workspace tags are organisation-level tags created by admins. Edit them in Settings.
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                    {availableTags
+                      .filter(t => t.scope === "workspace" && !tags.map(tag => tag.toLowerCase()).includes(t.name.toLowerCase()))
+                      .map(tag => (
+                        <button
+                          key={tag.name}
+                          type="button"
+                          onClick={() => setTags([...tags, tag.name])}
+                          className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-xs transition-all duration-150 hover:scale-105"
+                          style={{
+                            backgroundColor: tag.color.bgHex,
+                            color: tag.color.textHex,
+                            borderColor: tag.color.borderHex
+                          }}
+                        >
+                          <span
+                            className="w-2 h-2 rounded-full ring-1 ring-white/50"
+                            style={{ backgroundColor: tag.color.hex }}
+                          />
+                          {tag.name}
+                        </button>
+                      ))}
+                    {availableTags.filter(t => t.scope === "workspace" && !tags.map(tag => tag.toLowerCase()).includes(t.name.toLowerCase())).length === 0 && (
+                      <span className="text-xs text-slate-400 italic">All workspace tags added</span>
+                    )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </section>
 
           {/* Dates & Time Section */}
@@ -1415,6 +1721,11 @@ export default function CreateTaskDrawer({
                                 }`}>
                                 {member.role === "owner" ? "Owner" : member.role === "admin" ? "Admin" : "Member"}
                               </span>
+                              {member.isBoardOnly && (
+                                <span className="text-[10px] px-1.5 py-0.5 bg-amber-100 text-amber-700 rounded font-medium whitespace-nowrap">
+                                  Board only
+                                </span>
+                              )}
                             </div>
                           </label>
                         ))}
@@ -1465,77 +1776,88 @@ export default function CreateTaskDrawer({
                         {(links.length > 0 || mailAttachments.length > 0) && (
                           <div className="space-y-2 mb-3 max-h-48 overflow-y-auto">
                             {/* Regular links */}
-                            {links.map((link) => (
-                              <div
-                                key={link.id}
-                                className="flex items-start gap-2 p-3 border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors duration-d1"
-                              >
-                                <svg className="w-4 h-4 mt-0.5 text-indigo-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                  <path
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                    strokeWidth={2}
-                                    d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"
-                                  />
-                                </svg>
-                                <div className="flex-1 min-w-0">
-                                  <div className="text-sm font-medium text-slate-900 mb-0.5 truncate">
-                                    {link.title}
+                            {links.map((link) => {
+                              const domain = getDomain(link.url)
+                              return (
+                                <div
+                                  key={link.id}
+                                  className="p-3 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800/50 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors duration-d1"
+                                >
+                                  {/* Top row: favicon, domain, actions */}
+                                  <div className="flex items-center gap-2">
+                                    <img
+                                      src={`https://www.google.com/s2/favicons?domain=${domain}&sz=32`}
+                                      alt=""
+                                      className="w-4 h-4 rounded-sm flex-shrink-0"
+                                      onError={(e) => {
+                                        (e.target as HTMLImageElement).style.display = 'none'
+                                      }}
+                                    />
+                                    <span className="text-sm font-medium text-slate-700 dark:text-slate-200 truncate flex-1">
+                                      {domain}
+                                    </span>
+                                    <div className="flex gap-0.5 flex-shrink-0">
+                                      <button
+                                        onClick={() => copyToClipboard(link.url, link.id)}
+                                        className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 rounded-lg transition-colors duration-d1"
+                                        type="button"
+                                        title={copiedLinkId === link.id ? "Copied!" : "Copy link"}
+                                      >
+                                        {copiedLinkId === link.id ? (
+                                          <svg className="w-4 h-4 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path
+                                              strokeLinecap="round"
+                                              strokeLinejoin="round"
+                                              strokeWidth={2}
+                                              d="M5 13l4 4L19 7"
+                                            />
+                                          </svg>
+                                        ) : (
+                                          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path
+                                              strokeLinecap="round"
+                                              strokeLinejoin="round"
+                                              strokeWidth={2}
+                                              d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"
+                                            />
+                                          </svg>
+                                        )}
+                                      </button>
+                                      <button
+                                        onClick={() => removeLink(link.id)}
+                                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/30 rounded-lg transition-colors duration-d1"
+                                        type="button"
+                                        title="Remove link"
+                                      >
+                                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                          <path
+                                            strokeLinecap="round"
+                                            strokeLinejoin="round"
+                                            strokeWidth={2}
+                                            d="M6 18L18 6M6 6l12 12"
+                                          />
+                                        </svg>
+                                      </button>
+                                    </div>
                                   </div>
+                                  {/* Title */}
+                                  {link.title && (
+                                    <div className="text-sm text-slate-600 dark:text-slate-400 mt-1 truncate pl-6">
+                                      {link.title}
+                                    </div>
+                                  )}
+                                  {/* URL */}
                                   <a
                                     href={link.url}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="text-xs text-indigo-600 hover:text-indigo-700 underline break-words transition-colors duration-d1"
+                                    className="text-xs text-slate-500 dark:text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400 mt-1 block truncate pl-6 transition-colors duration-d1"
                                   >
                                     {link.url}
                                   </a>
                                 </div>
-                                <div className="flex gap-1 flex-shrink-0">
-                                  <button
-                                    onClick={() => copyToClipboard(link.url, link.id)}
-                                    className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors duration-d1"
-                                    type="button"
-                                    title={copiedLinkId === link.id ? "Copied!" : "Copy link"}
-                                  >
-                                    {copiedLinkId === link.id ? (
-                                      <svg className="w-4 h-4 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path
-                                          strokeLinecap="round"
-                                          strokeLinejoin="round"
-                                          strokeWidth={2}
-                                          d="M5 13l4 4L19 7"
-                                        />
-                                      </svg>
-                                    ) : (
-                                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path
-                                          strokeLinecap="round"
-                                          strokeLinejoin="round"
-                                          strokeWidth={2}
-                                          d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"
-                                        />
-                                      </svg>
-                                    )}
-                                  </button>
-                                  <button
-                                    onClick={() => removeLink(link.id)}
-                                    className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors duration-d1"
-                                    type="button"
-                                    title="Remove link"
-                                  >
-                                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                      <path
-                                        strokeLinecap="round"
-                                        strokeLinejoin="round"
-                                        strokeWidth={2}
-                                        d="M6 18L18 6M6 6l12 12"
-                                      />
-                                    </svg>
-                                  </button>
-                                </div>
-                              </div>
-                            ))}
+                              )
+                            })}
                             {/* Mail attachment links */}
                             {mailAttachments.map((attachment) => (
                               <div
@@ -1632,18 +1954,52 @@ export default function CreateTaskDrawer({
             </Disclosure>
           </section>
 
-          {/* Comments Section - Only show when editing an existing task */}
-          {task && userDoc?.activeWorkspaceId && (
+          {/* Comments Section */}
+          {userDoc?.activeWorkspaceId && (
             <section className="mt-6">
-              <CommentsSection
-                taskId={task.id}
-                projectId={task.projectId}
-                workspaceId={userDoc.activeWorkspaceId}
-              />
+              {isEditMode && task ? (
+                // Edit Mode - use real CommentsSection with Firestore
+                <CommentsSection
+                  taskId={task.id}
+                  projectId={task.projectId}
+                  workspaceId={userDoc.activeWorkspaceId}
+                />
+              ) : (
+                // Create Mode - use PendingCommentsSection with local state
+                <PendingCommentsSection
+                  workspaceId={userDoc.activeWorkspaceId}
+                  projectId={effectiveProjectId || undefined}
+                  pendingComments={pendingComments}
+                  onAddComment={(content, mentions) => {
+                    setPendingComments(prev => [
+                      ...prev,
+                      { id: crypto.randomUUID(), content, mentions }
+                    ])
+                  }}
+                  onEditComment={(id, content, mentions) => {
+                    setPendingComments(prev =>
+                      prev.map(c => c.id === id ? { ...c, content, mentions } : c)
+                    )
+                  }}
+                  onDeleteComment={(id) => {
+                    setPendingComments(prev => prev.filter(c => c.id !== id))
+                  }}
+                />
+              )}
             </section>
           )}
         </div>
       </Drawer>
+
+      {/* Asset Image Lightbox */}
+      {assetLightbox && (
+        <ImageLightbox
+          images={assetLightbox.images}
+          initialIndex={assetLightbox.index}
+          open={true}
+          onClose={() => setAssetLightbox(null)}
+        />
+      )}
     </>
   )
 }

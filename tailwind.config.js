@@ -2,7 +2,10 @@
 module.exports = {
   mode: "jit",
   darkMode: "class",
-  content: ["./src/**/*.tsx"],
+  content: [
+    "./src/**/*.tsx",
+    "./node_modules/@ferrucc-io/emoji-picker/dist/**/*.{js,jsx,ts,tsx}"
+  ],
   theme: {
     extend: {
       // PolarTask Design System - Colors

@@ -12,6 +12,7 @@ export type EmailNotificationType =
   | "onAssignedTaskUpdated"
   | "onCommentAdded"           // New comment on followed task
   | "onMentionInComment"       // User @mentioned in comment
+  | "onMentionInDescription"   // User @mentioned in task description
   | "onTaskDueSoon"            // Task due tomorrow reminder
   | "onTaskOverdue"            // Task past due reminder
 
@@ -624,6 +625,143 @@ export async function sendTaskUpdateNotifications({
       }
     } catch (error) {
       console.error(`[taskNotifications] Failed to send update notification to user ${userId}:`, error)
+      // Continue with next user
+    }
+  }
+}
+
+/**
+ * Detect which users were newly mentioned in a description
+ * Returns user IDs of newly mentioned users (not previously mentioned)
+ */
+export function detectNewDescriptionMentions(
+  oldMentions: Array<{ userId: string; displayName: string }> | undefined,
+  newMentions: Array<{ userId: string; displayName: string }> | undefined
+): string[] {
+  if (!newMentions || newMentions.length === 0) {
+    return []
+  }
+
+  const oldUserIds = new Set((oldMentions || []).map(m => m.userId))
+  return newMentions
+    .filter(m => !oldUserIds.has(m.userId))
+    .map(m => m.userId)
+}
+
+/**
+ * Send description mention notifications
+ * Notifies users who were @mentioned in a task description
+ */
+export async function sendDescriptionMentionNotifications({
+  mentionerName,
+  mentionerUserId,
+  mentionedUserIds,
+  taskId,
+  taskTitle,
+  projectId,
+  workspaceId,
+}: {
+  mentionerName: string
+  mentionerUserId: string
+  mentionedUserIds: string[]
+  taskId: string
+  taskTitle: string
+  projectId: string
+  workspaceId: string
+}): Promise<void> {
+  if (mentionedUserIds.length === 0) {
+    return
+  }
+
+  for (let i = 0; i < mentionedUserIds.length; i++) {
+    const userId = mentionedUserIds[i]
+    try {
+      // Skip if mentioning themselves
+      if (userId === mentionerUserId) {
+        continue
+      }
+
+      // Create in-app notification (independent of email preferences, non-blocking)
+      console.log('[sendDescriptionMentionNotifications] Attempting in-app notification', {
+        userId,
+        notificationType: "task_description_mentioned",
+        taskId,
+        taskTitle,
+        projectId,
+        workspaceId
+      })
+
+      logTaskNotification(
+        userId,
+        "task_description_mentioned",
+        {
+          taskId,
+          taskTitle,
+          projectId,
+          workspaceId,
+          actorId: mentionerUserId,
+          actorName: mentionerName,
+        }
+      ).catch((error) => {
+        console.error("[sendDescriptionMentionNotifications] In-app notification FAILED:", error, {
+          userId,
+          taskId,
+          taskTitle,
+          errorMessage: error instanceof Error ? error.message : String(error),
+          errorCode: (error as any)?.code
+        })
+      })
+
+      // Auto-follow mentioned users to the task (non-blocking)
+      try {
+        const { autoFollowTask } = await import("./taskFollowers")
+        autoFollowTask(taskId, projectId, workspaceId, userId).catch(err =>
+          console.error("[sendDescriptionMentionNotifications] Auto-follow failed:", err)
+        )
+      } catch (error) {
+        console.error("[sendDescriptionMentionNotifications] Import taskFollowers failed:", error)
+      }
+
+      // Check notification preference
+      const shouldNotify = await shouldSendEmailNotification(userId, "onMentionInDescription")
+      if (!shouldNotify) {
+        console.log(`[taskNotifications] User ${userId} has onMentionInDescription disabled, skipping email`)
+        continue
+      }
+
+      // Fetch user details
+      const userDoc = await getDoc(doc(db, "users", userId))
+      if (!userDoc.exists()) {
+        console.warn(`[taskNotifications] User ${userId} not found, skipping`)
+        continue
+      }
+
+      const userData = userDoc.data()
+      const recipientEmail = userData?.email
+
+      if (!recipientEmail) {
+        console.warn(`[taskNotifications] User ${userId} has no email, skipping`)
+        continue
+      }
+
+      // Send message to background script
+      chrome.runtime.sendMessage({
+        type: "SEND_DESCRIPTION_MENTION_NOTIFICATION",
+        payload: {
+          recipientEmail,
+          mentionerName,
+          taskTitle,
+        },
+      })
+
+      console.log(`[taskNotifications] Sent description mention notification to ${recipientEmail}`)
+
+      // Rate limit: wait 500ms before next email (2 requests/second max)
+      if (i < mentionedUserIds.length - 1) {
+        await new Promise(resolve => setTimeout(resolve, 500))
+      }
+    } catch (error) {
+      console.error(`[taskNotifications] Failed to send description mention notification to user ${userId}:`, error)
       // Continue with next user
     }
   }

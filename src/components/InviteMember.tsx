@@ -1,26 +1,39 @@
-import React, { useState, useEffect, useRef, useMemo } from "react"
+import React, { useState, useEffect, useRef, useMemo, useCallback } from "react"
+import { collection, query, where, getDocs } from "firebase/firestore"
+import { db } from "~/utils/firebase"
 import { useInvite } from "~/hooks/useInvite"
 import { useUser } from "~/hooks/useUser"
 import { useWorkspace } from "~/hooks/useWorkspace"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
+import { useProjects } from "~/hooks/useProjects"
 import { useToast } from "~/hooks/useToast"
 
 const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
+type InviteType = "workspace" | "board"
+type InviteRow = { email: string; role: "member" | "admin" }
+
 type InviteMemberProps = {
   onClose?: () => void
+  defaultBoardId?: string | null
 }
 
-export default function InviteMember({ onClose }: InviteMemberProps = {}) {
-  const [validEmails, setValidEmails] = useState<string[]>([])
-  const [invalidEmails, setInvalidEmails] = useState<string[]>([])
-  const [role, setRole] = useState("member")
+export default function InviteMember({ onClose, defaultBoardId }: InviteMemberProps = {}) {
+  const [invites, setInvites] = useState<InviteRow[]>([{ email: "", role: "member" }])
+  const [inviteType, setInviteType] = useState<InviteType>("workspace")
+  const [selectedBoardIds, setSelectedBoardIds] = useState<string[]>(
+    defaultBoardId ? [defaultBoardId] : []
+  )
+  // Map of email -> projectIds they have board-only access to in this workspace
+  const [boardAccessMap, setBoardAccessMap] = useState<Map<string, string[]>>(new Map())
+
   const { sendInvites, loading, result } = useInvite()
   const { userDoc } = useUser()
   const { workspace: workspaceData } = useWorkspace(userDoc?.activeWorkspaceId)
   const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
+  const { projects } = useProjects(userDoc?.activeWorkspaceId)
   const { showToast } = useToast()
-  const inputRef = useRef<HTMLInputElement>(null)
+  const inputRefs = useRef<(HTMLInputElement | null)[]>([])
 
   // Check if current user has permission to invite
   const currentUserMember = useMemo(
@@ -29,6 +42,15 @@ export default function InviteMember({ onClose }: InviteMemberProps = {}) {
   )
   const currentUserRole = currentUserMember?.role || null
   const isAdmin = currentUserRole === "owner" || currentUserRole === "admin"
+
+  // Get member emails for validation (for board invites - block existing workspace members)
+  const memberEmailsSet = useMemo(() => {
+    const emails = new Set<string>()
+    members.forEach((m) => {
+      if (m.email) emails.add(m.email.toLowerCase())
+    })
+    return emails
+  }, [members])
 
   // Show permission error if not admin/owner
   useEffect(() => {
@@ -42,24 +64,22 @@ export default function InviteMember({ onClose }: InviteMemberProps = {}) {
     }
   }, [members, isAdmin, showToast, onClose])
 
-  // Focus input on mount
+  // Focus first input on mount
   useEffect(() => {
-    inputRef.current?.focus()
+    inputRefs.current[0]?.focus()
   }, [])
 
   // Handle invite results
   useEffect(() => {
     if (result) {
       if (result.ok && result.failed === 0) {
-        // Full success - show toast and close modal
         showToast({
           type: "success",
-          message: `Successfully sent ${result.sent} invite${result.sent > 1 ? "s" : ""} as ${result.role}`,
+          message: `Successfully sent ${result.sent} invite${result.sent > 1 ? "s" : ""}`,
           duration: 5000,
         })
         onClose?.()
       } else if (result.failed > 0 && result.sent === 0) {
-        // All failed - show error toast for first failure and close modal
         const firstError = result.results.find(r => !r.ok)
         if (firstError) {
           showToast({
@@ -70,10 +90,9 @@ export default function InviteMember({ onClose }: InviteMemberProps = {}) {
         }
         onClose?.()
       } else if (result.failed > 0 && result.sent > 0) {
-        // Partial success - show informational toast
         showToast({
           type: "info",
-          message: `Sent ${result.sent} invite${result.sent > 1 ? "s" : ""}, but ${result.failed} failed. Check console for details.`,
+          message: `Sent ${result.sent} invite${result.sent > 1 ? "s" : ""}, but ${result.failed} failed.`,
           duration: 5000,
         })
         onClose?.()
@@ -81,70 +100,144 @@ export default function InviteMember({ onClose }: InviteMemberProps = {}) {
     }
   }, [result, showToast, onClose])
 
-  // Derived state
-  const allChips = useMemo(
-    () => [
-      ...validEmails.map((e) => ({ value: e, ok: true })),
-      ...invalidEmails.map((e) => ({ value: e, ok: false })),
-    ],
-    [validEmails, invalidEmails]
-  )
+  // Check if an email is the current user's email (self-invite)
+  const isSelfEmail = useCallback((email: string) => {
+    if (!email || !userDoc?.email) return false
+    return email.toLowerCase().trim() === userDoc.email.toLowerCase()
+  }, [userDoc?.email])
 
-  const canSend = validEmails.length > 0 && !loading
+  // Check if an email is an existing workspace member
+  const isExistingMember = useCallback((email: string) => {
+    return memberEmailsSet.has(email.toLowerCase().trim())
+  }, [memberEmailsSet])
 
-  // Helpers
-  const isEmail = (v: string) => emailRegex.test(v)
-  const normalize = (v: string) => v.trim().replace(/[<>]/g, "").toLowerCase()
-  const dedupe = (arr: string[]) => Array.from(new Set(arr))
+  // Check if an email is a duplicate within the current batch
+  const isDuplicateInBatch = useCallback((email: string, currentIndex: number) => {
+    if (!email) return false
+    const normalizedEmail = email.toLowerCase().trim()
+    return invites.some((inv, idx) =>
+      idx !== currentIndex && inv.email.toLowerCase().trim() === normalizedEmail
+    )
+  }, [invites])
 
-  const tokenize = (raw: string) => {
-    const parts = raw
-      .split(/[\n,;\s]+/)
-      .map(normalize)
-      .filter(Boolean)
-    if (!parts.length) return
+  // Check if an email has board-only access in this workspace
+  const checkBoardAccess = useCallback(async (email: string): Promise<string[]> => {
+    if (!email || !emailRegex.test(email) || !userDoc?.activeWorkspaceId) return []
 
-    const nextValids: string[] = []
-    const nextInvalids: string[] = []
-    for (const p of parts) {
-      if (isEmail(p)) nextValids.push(p)
-      else nextInvalids.push(p)
-    }
-    setValidEmails((prev) => dedupe([...prev, ...nextValids]))
-    setInvalidEmails((prev) => dedupe([...prev, ...nextInvalids]))
-  }
+    const normalizedEmail = email.toLowerCase().trim()
+    const usersQuery = query(
+      collection(db, "users"),
+      where("email", "==", normalizedEmail)
+    )
+    const snap = await getDocs(usersQuery)
 
-  const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter" || e.key === ",") {
-      e.preventDefault()
-      const val = e.currentTarget.value
-      if (val) {
-        tokenize(val)
-        e.currentTarget.value = ""
+    if (snap.empty) return []
+
+    const userData = snap.docs[0].data()
+    const boardAccess = userData.boardOnlyAccess || []
+
+    // Return projectIds this user has access to in current workspace
+    return boardAccess
+      .filter((b: { workspaceId: string; projectId: string }) => b.workspaceId === userDoc.activeWorkspaceId)
+      .map((b: { workspaceId: string; projectId: string }) => b.projectId)
+  }, [userDoc?.activeWorkspaceId])
+
+  // Check if email has ANY board-only access in this workspace
+  const hasAnyBoardAccess = useCallback((email: string) => {
+    if (!email) return false
+    const accessedIds = boardAccessMap.get(email.toLowerCase().trim()) || []
+    return accessedIds.length > 0
+  }, [boardAccessMap])
+
+  // Debounced check for board-only access on email changes
+  useEffect(() => {
+    const timer = setTimeout(async () => {
+      const newMap = new Map<string, string[]>()
+      for (const inv of invites) {
+        if (inv.email && emailRegex.test(inv.email)) {
+          const accessedProjectIds = await checkBoardAccess(inv.email)
+          if (accessedProjectIds.length > 0) {
+            newMap.set(inv.email.toLowerCase().trim(), accessedProjectIds)
+          }
+        }
       }
-    } else if (e.key === "Backspace" && !e.currentTarget.value) {
-      // Backspace removes last chip
-      if (invalidEmails.length) setInvalidEmails((prev) => prev.slice(0, -1))
-      else if (validEmails.length) setValidEmails((prev) => prev.slice(0, -1))
+      setBoardAccessMap(newMap)
+    }, 500) // Debounce 500ms
+
+    return () => clearTimeout(timer)
+  }, [invites, checkBoardAccess])
+
+  // Valid invites count (emails that pass all validation)
+  const validInvites = useMemo(() => {
+    const seen = new Set<string>()
+    return invites.filter(inv => {
+      const normalizedEmail = inv.email.toLowerCase().trim()
+      // Must match email format
+      if (!emailRegex.test(inv.email)) return false
+      // Cannot invite yourself
+      if (isSelfEmail(inv.email)) return false
+      // Cannot invite existing workspace members
+      if (memberEmailsSet.has(normalizedEmail)) return false
+      // Cannot invite users with board-only access (manage via settings)
+      if (hasAnyBoardAccess(inv.email)) return false
+      // Skip duplicates (keep first occurrence)
+      if (seen.has(normalizedEmail)) return false
+      seen.add(normalizedEmail)
+      return true
+    })
+  }, [invites, isSelfEmail, memberEmailsSet, hasAnyBoardAccess])
+
+  const canSend = useMemo(() => {
+    if (loading) return false
+    if (validInvites.length === 0) return false
+    if (inviteType === "board" && selectedBoardIds.length === 0) return false
+    return true
+  }, [loading, validInvites, inviteType, selectedBoardIds])
+
+  const addInvite = () => {
+    setInvites([...invites, { email: "", role: "member" }])
+    // Focus the new input after render
+    setTimeout(() => {
+      inputRefs.current[invites.length]?.focus()
+    }, 0)
+  }
+
+  const removeInvite = (index: number) => {
+    if (invites.length > 1) {
+      setInvites(invites.filter((_, i) => i !== index))
     }
   }
 
-  const onPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
-    e.preventDefault()
-    const text = e.clipboardData.getData("text")
-    if (text) tokenize(text)
+  const updateInvite = (index: number, field: keyof InviteRow, value: string) => {
+    const updated = [...invites]
+    updated[index] = { ...updated[index], [field]: value }
+    setInvites(updated)
   }
 
-  const removeChip = (val: string) => {
-    setValidEmails((prev) => prev.filter((v) => v !== val))
-    setInvalidEmails((prev) => prev.filter((v) => v !== val))
-  }
+  const toggleBoard = useCallback((projectId: string) => {
+    setSelectedBoardIds((prev) =>
+      prev.includes(projectId)
+        ? prev.filter((id) => id !== projectId)
+        : [...prev, projectId]
+    )
+  }, [])
 
   const handleSend = async () => {
     if (!canSend || !userDoc?.uid) return
 
-    // Get inviter's active project (workspace-scoped preferred, then global fallback)
     const inviterActiveProjectId = currentUserMember?.activeProjectId || userDoc.activeProjectId || null
+
+    // Get project names for selected boards
+    const selectedProjectNames = inviteType === "board"
+      ? projects
+          .filter((p) => selectedBoardIds.includes(p.id))
+          .map((p) => p.name)
+      : []
+
+    // For board invites, force all roles to "member" (board-only users cannot be admins)
+    const inviteItemsToSend = inviteType === "board"
+      ? validInvites.map(item => ({ ...item, role: "member" as const }))
+      : validInvites
 
     await sendInvites({
       workspaceId: userDoc.activeWorkspaceId!,
@@ -153,103 +246,293 @@ export default function InviteMember({ onClose }: InviteMemberProps = {}) {
       inviterEmail: userDoc.email ?? null,
       inviterUserId: userDoc.uid,
       activeProjectId: inviterActiveProjectId,
-      role,
-      items: validEmails,
+      inviteItems: inviteItemsToSend,
+      inviteType,
+      projectIds: inviteType === "board" ? selectedBoardIds : undefined,
+      projectNames: inviteType === "board" ? selectedProjectNames : undefined,
     })
   }
 
+  const handleInviteTypeChange = (type: InviteType) => {
+    setInviteType(type)
+    if (type === "workspace") {
+      setSelectedBoardIds([])
+    }
+  }
+
   return (
-    <div className="flex flex-col max-h-[80vh]">
+    <div className="flex flex-col">
       {/* Header */}
-      <div className="pb-3 flex items-start justify-between border-b border-slate-200">
-        <div className="min-w-0">
-          <h2 className="text-base font-semibold text-slate-900">
-            Invite members
-          </h2>
-          <p className="text-xs text-slate-500 mt-1">
-            Type emails and press Enter or paste a comma-separated list.
-          </p>
+      <div className="px-5 py-4 border-b border-slate-100">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center">
+              <UsersIcon />
+            </div>
+            <div>
+              <h2 className="text-lg font-semibold text-slate-900">Invite People</h2>
+              <p className="text-sm text-slate-500">Collaborate with your team</p>
+            </div>
+          </div>
+          <button
+            className="p-2 hover:bg-slate-100 rounded-lg transition-colors"
+            aria-label="Close"
+            onClick={onClose}
+          >
+            <XIcon />
+          </button>
         </div>
-        <button
-          className="grid place-items-center size-9 rounded-xl border border-slate-200 bg-white text-slate-700 shadow-sm hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-400 transition-colors duration-[120ms]"
-          aria-label="Close"
-          onClick={onClose}
-        >
-          <XIcon />
-        </button>
       </div>
 
       {/* Body */}
-      <div className="py-4 grid gap-3 overflow-y-auto">
-        {/* Emails chips input */}
-        <label className="text-sm text-slate-700">Emails</label>
-        <div className="rounded-2xl border border-slate-300 bg-white p-2 shadow-sm focus-within:border-indigo-400 focus-within:ring-2 focus-within:ring-indigo-400 min-h-[84px] transition-all duration-[120ms]">
-          <div className="flex flex-wrap gap-1.5">
-            {allChips.map(({ value, ok }) => (
-              <Chip key={value} value={value} ok={ok} onRemove={() => removeChip(value)} />
-            ))}
-            <input
-              ref={inputRef}
-              onKeyDown={onKeyDown}
-              onPaste={onPaste}
-              placeholder={allChips.length ? "" : "Enter emails, separated by commas"}
-              className="flex-1 min-w-[220px] px-2 py-2 outline-none text-sm placeholder:text-slate-400"
-              disabled={loading}
-            />
+      <div className="flex-1">
+        {/* Invite Type Toggle */}
+        <div className="px-5 pt-4">
+          <div className="flex gap-2 p-1 bg-slate-100 rounded-xl">
+            <button
+              onClick={() => handleInviteTypeChange("workspace")}
+              className={`flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg text-sm font-medium transition-all duration-200 ${
+                inviteType === "workspace"
+                  ? "bg-white text-slate-900 shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <UsersSmallIcon />
+              Workspace
+            </button>
+            <button
+              onClick={() => handleInviteTypeChange("board")}
+              className={`flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg text-sm font-medium transition-all duration-200 ${
+                inviteType === "board"
+                  ? "bg-white text-slate-900 shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <LayoutIcon />
+              Specific Board
+            </button>
           </div>
-          {invalidEmails.length > 0 && (
-            <p className="mt-2 text-xs text-rose-600">
-              Invalid: {invalidEmails.slice(0, 3).join(", ")}
-              {invalidEmails.length > 3 ? ` +${invalidEmails.length - 3} more` : ""}
-            </p>
+
+          {/* Explanatory text for invite types */}
+          <p className="mt-2 text-xs text-slate-500">
+            {inviteType === "workspace"
+              ? "Full access to all boards in this workspace"
+              : "Access only to the selected board(s)"}
+          </p>
+
+          {/* Info note for board invites */}
+          {inviteType === "board" && (
+            <div className="mt-3 flex items-start gap-2 p-3 bg-blue-50 border border-blue-100 rounded-xl">
+              <svg className="w-4 h-4 text-blue-500 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+              <p className="text-xs text-blue-700">
+                Board-only members are assigned the <span className="font-medium">Member</span> role. Admin privileges require full workspace access.
+              </p>
+            </div>
           )}
+
+          {/* Board Selector (multi-select) - with smooth transition */}
+          <div
+            className={`overflow-hidden transition-all duration-200 ease-out ${
+              inviteType === "board" ? "max-h-[200px] opacity-100 mt-4" : "max-h-0 opacity-0 mt-0"
+            }`}
+          >
+            <label className="block text-sm font-medium text-slate-700 mb-2">
+              Select boards
+            </label>
+            <div className="border border-slate-200 rounded-xl overflow-hidden max-h-40 overflow-y-auto">
+              {projects.length === 0 ? (
+                <div className="p-3 text-sm text-slate-500 text-center">
+                  No boards available
+                </div>
+              ) : (
+                projects.map((project) => (
+                  <button
+                    key={project.id}
+                    onClick={() => toggleBoard(project.id)}
+                    className="w-full flex items-center gap-3 px-4 py-2.5 hover:bg-slate-50 transition-colors border-b border-slate-100 last:border-b-0"
+                  >
+                    <div
+                      className={`w-5 h-5 rounded border-2 flex items-center justify-center transition-colors ${
+                        selectedBoardIds.includes(project.id)
+                          ? "bg-indigo-600 border-indigo-600"
+                          : "border-slate-300"
+                      }`}
+                    >
+                      {selectedBoardIds.includes(project.id) && (
+                        <CheckIcon />
+                      )}
+                    </div>
+                    <div
+                      className="w-3 h-3 rounded-full"
+                      style={{ backgroundColor: project.color || "#6366f1" }}
+                    />
+                    <span className="text-sm text-slate-700">{project.name}</span>
+                  </button>
+                ))
+              )}
+            </div>
+            {selectedBoardIds.length === 0 && inviteType === "board" && (
+              <p className="mt-2 text-xs text-amber-600">
+                Select at least one board to continue
+              </p>
+            )}
+          </div>
         </div>
 
-        {/* Role select */}
-        <div className="grid gap-1">
-          <label className="text-sm text-slate-700">Role</label>
-          <div className="relative">
-            <select
-              value={role}
-              onChange={(e) => setRole(e.target.value)}
-              disabled={loading}
-              className="appearance-none w-full rounded-2xl border border-slate-300 bg-white pr-10 pl-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-400 hover:bg-slate-50 transition-colors duration-[120ms] disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <option value="member">Member</option>
-              <option value="admin">Admin</option>
-            </select>
-            <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 transition-transform duration-[120ms]">
-              <CaretDownIcon />
-            </span>
+        {/* Email Inputs - Row based with per-email role */}
+        <div className="px-5 py-4">
+          <label className="block text-sm font-medium text-slate-700 mb-3">
+            Email addresses
+          </label>
+          <div className="space-y-2">
+            {invites.map((invite, index) => {
+              const hasEmail = invite.email.length > 0
+              const isValid = emailRegex.test(invite.email)
+              const isSelf = isSelfEmail(invite.email)
+              const isMember = isExistingMember(invite.email)
+              const hasBoardAccess = hasAnyBoardAccess(invite.email)
+              const isDuplicate = isDuplicateInBatch(invite.email, index)
+
+              // Determine warning type (priority: self > member > boardAccess > duplicate > invalid)
+              const warningType = hasEmail
+                ? isSelf ? "self"
+                : isMember ? "member"
+                : hasBoardAccess ? "boardAccess"
+                : isDuplicate ? "duplicate"
+                : !isValid ? "invalid"
+                : null
+                : null
+
+              const warningMessages: Record<string, string> = {
+                self: "You cannot invite yourself",
+                member: "Already a workspace member",
+                boardAccess: inviteType === "workspace"
+                  ? "Already has board access — promote in settings"
+                  : "Already has board access — manage in settings",
+                duplicate: "Duplicate email",
+                invalid: "Invalid email format"
+              }
+
+              const hasWarning = warningType !== null
+
+              return (
+                <div key={index} className="space-y-1">
+                  <div className="flex gap-2">
+                    <div className="flex-1 relative">
+                      <MailIcon className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                      <input
+                        ref={(el) => (inputRefs.current[index] = el)}
+                        type="email"
+                        value={invite.email}
+                        onChange={(e) => updateInvite(index, "email", e.target.value)}
+                        placeholder="colleague@company.com"
+                        disabled={loading}
+                        className={`w-full pl-10 pr-4 py-2.5 border rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all disabled:opacity-50 ${
+                          hasWarning
+                            ? "border-rose-300 bg-rose-50"
+                            : "border-slate-200"
+                        }`}
+                      />
+                    </div>
+
+                  {/* Role Selector - Disabled for board invites (board users can only be members) */}
+                  <div className="relative">
+                    <select
+                      value={inviteType === "board" ? "member" : invite.role}
+                      onChange={(e) => updateInvite(index, "role", e.target.value)}
+                      disabled={loading || inviteType === "board"}
+                      title={inviteType === "board" ? "Board-only users can only be members" : undefined}
+                      className={`appearance-none pl-3 pr-8 py-2.5 border rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 disabled:opacity-50 ${
+                        inviteType === "board" ? "cursor-not-allowed border-slate-100 bg-slate-50" : "cursor-pointer border-slate-200"
+                      }`}
+                    >
+                      <option value="member">Member</option>
+                      {inviteType !== "board" && <option value="admin">Admin</option>}
+                    </select>
+                    <CaretDownIcon className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                  </div>
+
+                    {/* Remove Button */}
+                    <button
+                      onClick={() => removeInvite(index)}
+                      disabled={invites.length === 1 || loading}
+                      className={`p-2.5 rounded-xl transition-colors ${
+                        invites.length === 1
+                          ? "text-slate-300 cursor-not-allowed"
+                          : "text-slate-400 hover:text-rose-500 hover:bg-rose-50"
+                      }`}
+                    >
+                      <TrashIcon />
+                    </button>
+                  </div>
+
+                  {/* Inline Warning Message */}
+                  {hasWarning && warningType && (
+                    <p className="text-xs text-rose-600 pl-10">
+                      {warningMessages[warningType]}
+                    </p>
+                  )}
+                </div>
+              )
+            })}
           </div>
-          <p className="text-xs text-slate-500">
-            Admins can manage billing and workspace settings; Members can manage projects and tasks.
-          </p>
+
+          {/* Summary of skipped invites */}
+          {(() => {
+            const nonEmptyCount = invites.filter(inv => inv.email.trim().length > 0).length
+            const skippedCount = nonEmptyCount - validInvites.length
+            return skippedCount > 0 ? (
+              <p className="mt-2 text-xs text-slate-500">
+                {skippedCount} email{skippedCount > 1 ? 's' : ''} will be skipped (see warnings above)
+              </p>
+            ) : null
+          })()}
+
+          {/* Add Another */}
+          <button
+            onClick={addInvite}
+            disabled={loading}
+            className="mt-3 flex items-center gap-2 text-sm text-indigo-600 font-medium hover:text-indigo-700 transition-colors disabled:opacity-50"
+          >
+            <PlusIcon />
+            Add another
+          </button>
         </div>
       </div>
 
       {/* Footer */}
-      <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-2">
-        <div className="text-xs text-slate-500">
-          {validEmails.length} ready • {invalidEmails.length} need fixing
-        </div>
-        <div className="flex items-center gap-2">
+      <div className="px-5 py-3 bg-slate-50 border-t border-slate-100 flex items-center justify-between">
+        <p className="text-sm text-slate-500">
+          {validInvites.length > 0
+            ? `${validInvites.length} invite${validInvites.length > 1 ? "s" : ""} ready`
+            : "Enter email addresses above"}
+        </p>
+        <div className="flex gap-3">
           <button
             onClick={onClose}
-            className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-400 transition-colors duration-[120ms]"
+            className="px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-200 rounded-lg transition-colors"
           >
             Cancel
           </button>
           <button
             onClick={handleSend}
             disabled={!canSend}
-            className={`rounded-xl px-4 py-2 text-sm font-medium shadow focus:outline-none focus:ring-2 focus:ring-offset-2 transition-all duration-[120ms] ${
-              canSend
-                ? "bg-indigo-600 text-white hover:bg-indigo-500 focus:ring-indigo-400 active:scale-[0.98]"
-                : "bg-slate-200 text-slate-500 cursor-not-allowed"
+            className={`px-5 py-2 text-sm font-medium rounded-lg transition-all flex items-center gap-2 ${
+              !canSend
+                ? "bg-slate-200 text-slate-400 cursor-not-allowed"
+                : "bg-indigo-600 text-white hover:bg-indigo-700"
             }`}
           >
-            {loading ? "Sending…" : "Send Invites"}
+            {loading ? (
+              <>
+                <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                Sending...
+              </>
+            ) : (
+              "Send Invites"
+            )}
           </button>
         </div>
       </div>
@@ -257,86 +540,86 @@ export default function InviteMember({ onClose }: InviteMemberProps = {}) {
   )
 }
 
-/* ====== Components ====== */
-function Chip({ value, ok, onRemove }: { value: string; ok: boolean; onRemove: () => void }) {
+/* ====== Icons ====== */
+function UsersIcon() {
   return (
-    <span
-      className={`inline-flex items-center gap-1 rounded-xl px-2 py-1 text-xs shadow-sm animate-[chip-in_120ms_cubic-bezier(0.34,1.56,0.64,1)_both] ${
-        ok
-          ? "bg-indigo-50 text-indigo-800 ring-1 ring-indigo-200"
-          : "bg-rose-50 text-rose-700 ring-1 ring-rose-200"
-      }`}
-    >
-      {value}
-      <button
-        type="button"
-        className={`grid place-items-center size-5 rounded-md transition-colors duration-[120ms] ${
-          ok ? "hover:bg-indigo-100 text-indigo-700" : "hover:bg-rose-100 text-rose-700"
-        }`}
-        onClick={onRemove}
-        aria-label={`Remove ${value}`}
-      >
-        <XIconSmall />
-      </button>
-    </span>
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+    </svg>
   )
 }
 
-/* ====== Icons ====== */
+function UsersSmallIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+    </svg>
+  )
+}
+
+function LayoutIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+      <line x1="3" y1="9" x2="21" y2="9" />
+      <line x1="9" y1="21" x2="9" y2="9" />
+    </svg>
+  )
+}
+
+function CheckIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+      <polyline points="20 6 9 17 4 12" />
+    </svg>
+  )
+}
+
 function XIcon() {
   return (
-    <svg
-      width="18"
-      height="18"
-      viewBox="0 0 24 24"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-    >
-      <path
-        d="M6 6l12 12M18 6L6 18"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-      />
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+      <path d="M6 6l12 12M18 6L6 18" />
     </svg>
   )
 }
 
-function XIconSmall() {
+function MailIcon({ className = "" }: { className?: string }) {
   return (
-    <svg
-      width="12"
-      height="12"
-      viewBox="0 0 24 24"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-    >
-      <path
-        d="M6 6l12 12M18 6L6 18"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+      <rect x="2" y="4" width="20" height="16" rx="2" />
+      <path d="M22 7l-10 5L2 7" />
     </svg>
   )
 }
 
-function CaretDownIcon() {
+function CaretDownIcon({ className = "" }: { className?: string }) {
   return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 24 24"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-    >
-      <path
-        d="M6 9l6 6 6-6"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+      <path d="M6 9l6 6 6-6" />
+    </svg>
+  )
+}
+
+function TrashIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <polyline points="3 6 5 6 21 6" />
+      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+    </svg>
+  )
+}
+
+function PlusIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <line x1="12" y1="5" x2="12" y2="19" />
+      <line x1="5" y1="12" x2="19" y2="12" />
     </svg>
   )
 }

@@ -49,7 +49,7 @@ export default function ProjectDropdown({
           )}
         >
           <Folder className="w-4 h-4 text-slate-400" />
-          {activeProject ? activeProject.name : "Select project"}
+          {activeProject ? activeProject.name.charAt(0).toUpperCase() + activeProject.name.slice(1) : "Select board"}
           <ChevronDown className="w-4 h-4" />
         </button>
       </DropdownMenuTrigger>
@@ -88,7 +88,7 @@ export default function ProjectDropdown({
                   onClick={() => onProjectChange(project.id)}
                   className="flex-1 text-left text-sm truncate focus:outline-none"
                 >
-                  {project.name}
+                  {project.name.charAt(0).toUpperCase() + project.name.slice(1)}
                 </button>
 
                 {/* Edit & Delete icons - visible on hover (admin only) */}
@@ -101,7 +101,7 @@ export default function ProjectDropdown({
                       }}
                       className="p-1 rounded-md text-slate-400 hover:text-slate-600 hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-400 active:scale-95 transition-all duration-[var(--motion-d1)]"
                       aria-label={`Edit ${project.name}`}
-                      title="Edit project"
+                      title="Edit board"
                     >
                       <Pencil className="w-4 h-4" />
                     </button>
@@ -113,7 +113,7 @@ export default function ProjectDropdown({
                       }}
                       className="p-1 rounded-md text-rose-400 hover:text-rose-600 hover:bg-rose-50 focus:outline-none focus:ring-2 focus:ring-rose-400 active:scale-95 transition-all duration-[var(--motion-d1)]"
                       aria-label={`Delete ${project.name}`}
-                      title="Delete project"
+                      title="Delete board"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -132,7 +132,7 @@ export default function ProjectDropdown({
           className="px-3 py-2 text-sm flex items-center gap-2 cursor-pointer rounded-md text-slate-600 hover:bg-indigo-50 hover:text-indigo-700 focus:bg-indigo-50 focus:text-indigo-700 transition-colors duration-[var(--motion-d1)]"
         >
           <Plus className="w-4 h-4" />
-          Create project
+          Create board
         </DropdownMenuItem>
       </DropdownMenuContent>
 

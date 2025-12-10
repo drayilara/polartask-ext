@@ -1,5 +1,5 @@
 // @ts-nocheck
-import { useMemo, useState } from "react"
+import { useMemo } from "react"
 import { useUser } from "~/hooks/useUser"
 import { useWorkspace } from "~/hooks/useWorkspace"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
@@ -12,6 +12,7 @@ import {
   getTrialDaysRemaining,
   isExpiredTrial
 } from "~/utils/planLimits"
+import { ExternalLink } from "lucide-react"
 
 export default function BillingSection() {
   const { userDoc, loading: userLoading } = useUser()
@@ -19,7 +20,7 @@ export default function BillingSection() {
   const { members, loading: membersLoading } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
   const { projects, loading: projectsLoading } = useProjects(userDoc?.activeWorkspaceId)
   const { showToast } = useToast()
-  const { role, loading: roleLoading } = useCurrentUserRole(userDoc?.activeWorkspaceId, userDoc?.uid)
+  const { role, loading: roleLoading } = useCurrentUserRole(userDoc?.activeWorkspaceId, userDoc?.uid, userDoc?.boardOnlyAccess)
 
   // Calculate seat count and trial info
   const seatCount = members.length
@@ -30,6 +31,11 @@ export default function BillingSection() {
   const isTrial = workspace?.plan === "trial"
   const isExpired = workspace?.plan === "expired" || isExpiredTrial(workspace)
   const isAdminOrOwner = role === "admin" || role === "owner"
+
+  // Get admins from members list for non-admin contact info
+  const admins = useMemo(() => {
+    return members.filter(m => m.role === "owner" || m.role === "admin")
+  }, [members])
 
   // ============================================================================
   // HANDLERS
@@ -205,7 +211,7 @@ export default function BillingSection() {
                   Your trial has expired
                 </p>
                 <p className="mt-1 text-sm text-red-700">
-                  Your workspace is in read-only mode. Upgrade to Plus to regain full access.
+                  Upgrade to Plus to regain full access to all features.
                 </p>
               </div>
             </div>
@@ -233,9 +239,48 @@ export default function BillingSection() {
         {/* Message for non-admin members */}
         {!isPlus && !isAdminOrOwner && (
           <div className="rounded-xl bg-slate-50 border border-slate-200 p-4">
-            <p className="text-sm text-slate-700">
-              Only workspace admins can upgrade the plan. Please contact your workspace admin to upgrade.
+            <p className="text-sm text-slate-700 mb-2">
+              Only workspace admins can upgrade the plan. Please contact one of your workspace admins:
             </p>
+            <p className="text-xs text-slate-500 mb-4 flex items-center gap-1">
+              <span>Click on an email to send a prefilled upgrade request</span>
+              <ExternalLink className="w-3 h-3" />
+            </p>
+            <div className="space-y-3">
+              {admins.map((admin) => (
+                <div key={admin.userId} className="flex items-center gap-3">
+                  {/* Avatar */}
+                  <div className="w-8 h-8 rounded-full bg-indigo-100 flex items-center justify-center overflow-hidden flex-shrink-0">
+                    {admin.photoURL ? (
+                      <img src={admin.photoURL} alt={admin.displayName} className="w-8 h-8 rounded-full object-cover" />
+                    ) : (
+                      <span className="text-xs font-medium text-indigo-600">
+                        {admin.displayName?.charAt(0)?.toUpperCase() || "?"}
+                      </span>
+                    )}
+                  </div>
+                  {/* Name and email */}
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium text-slate-900 truncate">{admin.displayName}</p>
+                    {admin.email && (
+                      <a
+                        href={`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(admin.email)}&su=${encodeURIComponent('PolarTask Workspace Upgrade Request')}&body=${encodeURIComponent(`Hi ${admin.displayName || 'Admin'},\n\nCould you please upgrade our PolarTask workspace? The trial has expired and I'd like to continue using the full features.\n\nThanks!`)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-xs text-indigo-600 hover:text-indigo-800 hover:underline truncate flex items-center gap-1 group"
+                      >
+                        <span className="truncate">{admin.email}</span>
+                        <ExternalLink className="w-3 h-3 flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" />
+                      </a>
+                    )}
+                  </div>
+                  {/* Role badge */}
+                  <span className="flex-shrink-0 text-xs px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 capitalize">
+                    {admin.role}
+                  </span>
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </div>

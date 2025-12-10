@@ -12,22 +12,18 @@ import {
   doc,
   getDoc,
   setDoc,
-  serverTimestamp
+  serverTimestamp,
+  onSnapshot
 } from "firebase/firestore"
 
-import {
-  ensurePrimaryWorkspace,
-  setActiveWorkspaceForUser,
-  claimInviteForContext,
-  type InviteFailureCode,
-  logInviteFailure
-} from "~/utils/db"
-
-import { getInviteContext, clearInviteContext, clearRedirectCompleted } from "~/utils/inviteContext"
-
+import { ensurePrimaryWorkspace } from "~/utils/db"
 import {db, auth, app} from "~/utils/firebase"
-import { track } from "~/utils/analytics"
 
+// -----------------
+// Constants
+// -----------------
+const MAX_SETUP_RETRIES = 3
+const RETRY_BASE_DELAY_MS = 1000
 
 // -----------------
 // Persistence helper
@@ -36,45 +32,215 @@ import { track } from "~/utils/analytics"
 // No need to call setPersistence() explicitly
 
 // -----------------
-// Ensure user doc
+// Wait for Cloud Function to create user doc
 // -----------------
-async function ensureUserInFirestore(user: User) {
+// Uses real-time listener (not polling) - gets notified immediately when doc appears
+function waitForUserDoc(userId: string, timeoutMs = 10000): Promise<boolean> {
+  return new Promise((resolve) => {
+    const ref = doc(db, "users", userId)
+
+    // Set timeout to avoid waiting forever if Cloud Function fails
+    const timeout = setTimeout(() => {
+      unsubscribe()
+      console.warn(`[waitForUserDoc] Timed out waiting for user doc: ${userId}`)
+      resolve(false)
+    }, timeoutMs)
+
+    // Listen for doc creation - resolves as soon as doc appears
+    const unsubscribe = onSnapshot(ref, (snap) => {
+      if (snap.exists()) {
+        clearTimeout(timeout)
+        unsubscribe()
+        console.log(`[waitForUserDoc] User doc found for: ${userId}`)
+        resolve(true)
+      }
+    }, (error) => {
+      console.error('[waitForUserDoc] Listener error:', error)
+      clearTimeout(timeout)
+      unsubscribe()
+      resolve(false)
+    })
+  })
+}
+
+// -----------------
+// Update profile fields if missing
+// -----------------
+// For board-only users who later sign in with Google, their profile data may be incomplete
+async function updateUserProfileIfNeeded(user: User): Promise<void> {
   const ref = doc(db, "users", user.uid)
   const snap = await getDoc(ref)
+
   if (!snap.exists()) {
+    throw new Error('User doc not found - Cloud Function may have failed')
+  }
+
+  const data = snap.data()
+  const needsUpdate = !data.displayName || !data.photoURL || !data.email
+
+  if (needsUpdate) {
     await setDoc(ref, {
-      uid: user.uid,
-      email: user.email ?? null,
-      displayName: user.displayName ?? null,
-      photoURL: user.photoURL ?? null,
-      createdAt: serverTimestamp(),
+      displayName: data.displayName || user.displayName || null,
+      photoURL: data.photoURL || user.photoURL || null,
+      email: data.email || user.email || null,
       updatedAt: serverTimestamp()
+    }, { merge: true })
+    console.log(`[updateUserProfileIfNeeded] Updated profile for: ${user.uid}`)
+  }
+}
+
+// -----------------
+// Validate setup completed
+// -----------------
+async function validateSetup(userId: string): Promise<{ valid: boolean; missing: string[] }> {
+  const missing: string[] = []
+
+  // Check user doc exists
+  const userDoc = await getDoc(doc(db, "users", userId))
+  if (!userDoc.exists()) {
+    missing.push("user_doc")
+    return { valid: false, missing }
+  }
+
+  const userData = userDoc.data()
+
+  // Check user has workspace references
+  if (!userData.defaultWorkspaceId) {
+    missing.push("defaultWorkspaceId")
+  }
+  if (!userData.activeWorkspaceId) {
+    missing.push("activeWorkspaceId")
+  }
+
+  // If user has workspace references, verify workspace exists
+  if (userData.defaultWorkspaceId) {
+    const wsDoc = await getDoc(doc(db, "workspaces", userData.defaultWorkspaceId))
+    if (!wsDoc.exists()) {
+      missing.push("workspace_doc")
+    } else {
+      // Check billing fields exist on workspace
+      const wsData = wsDoc.data()
+      if (!wsData.plan) {
+        missing.push("workspace_plan")
+      }
+    }
+  }
+
+  return {
+    valid: missing.length === 0,
+    missing
+  }
+}
+
+// -----------------
+// Report setup failure to Slack
+// -----------------
+async function reportSetupFailure(
+  userId: string,
+  email: string | null,
+  step: 'user_creation' | 'workspace_creation' | 'validation',
+  error: string,
+  attempts: number
+): Promise<void> {
+  try {
+    chrome.runtime.sendMessage({
+      type: 'REPORT_SETUP_FAILURE',
+      payload: {
+        userId,
+        email,
+        step,
+        error,
+        attempts,
+        timestamp: new Date().toISOString(),
+        userAgent: navigator.userAgent
+      }
+    }, (response) => {
+      if (response?.ok) {
+        console.log('[PT] Setup failure reported to support')
+      } else {
+        console.error('[PT] Failed to report setup failure:', response?.error)
+      }
     })
+  } catch (e) {
+    console.error('[PT] Error reporting setup failure:', e)
+  }
+}
+
+// -----------------
+// Setup with retry logic
+// -----------------
+async function setupWithRetry(
+  user: User
+): Promise<{ success: boolean; error?: string; step?: string }> {
+  let lastError: string = ''
+  let failedStep: 'user_creation' | 'workspace_creation' | 'validation' = 'user_creation'
+
+  for (let attempt = 1; attempt <= MAX_SETUP_RETRIES; attempt++) {
+    try {
+      console.log(`[PT] Setup attempt ${attempt}/${MAX_SETUP_RETRIES}`)
+
+      // Step 1: Wait for Cloud Function to create user doc
+      // This uses a real-time listener, not polling
+      failedStep = 'user_creation'
+      const userDocExists = await waitForUserDoc(user.uid)
+      if (!userDocExists) {
+        throw new Error('User doc not created by Cloud Function within timeout')
+      }
+
+      // Step 2: Update profile if needed (for board-only users who later sign in)
+      await updateUserProfileIfNeeded(user)
+
+      // Step 3: Ensure workspace exists (creates workspace + adds refs to user)
+      failedStep = 'workspace_creation'
+      await ensurePrimaryWorkspace(db, user)
+
+      // Step 4: Validate setup completed
+      failedStep = 'validation'
+      const validation = await validateSetup(user.uid)
+
+      if (validation.valid) {
+        console.log(`[PT] Setup completed successfully on attempt ${attempt}`)
+        return { success: true }
+      }
+
+      lastError = `Validation failed: missing ${validation.missing.join(', ')}`
+      console.warn(`[PT] Setup validation failed on attempt ${attempt}:`, lastError)
+
+    } catch (e: any) {
+      lastError = e?.message || String(e) || 'Unknown error'
+      console.error(`[PT] Setup attempt ${attempt}/${MAX_SETUP_RETRIES} failed at ${failedStep}:`, e)
+    }
+
+    // Wait before retrying (exponential backoff)
+    if (attempt < MAX_SETUP_RETRIES) {
+      const delay = RETRY_BASE_DELAY_MS * Math.pow(2, attempt - 1)
+      console.log(`[PT] Retrying in ${delay}ms...`)
+      await new Promise(r => setTimeout(r, delay))
+    }
+  }
+
+  // All retries exhausted - report to Slack
+  console.error(`[PT] Setup failed after ${MAX_SETUP_RETRIES} attempts`)
+  await reportSetupFailure(user.uid, user.email, failedStep, lastError, MAX_SETUP_RETRIES)
+
+  return {
+    success: false,
+    error: lastError,
+    step: failedStep
   }
 }
 
 // -----------------
 // Types
 // -----------------
-export type InviteFailure = {
-  inviteId: string
-  code: InviteFailureCode
-  message: string
-  workspaceId?: string | null
-  expectedEmail?: string | null
-  inviterEmail?: string | null
-}
-
 export type UseAuthReturn = {
   user: User | null
   loading: boolean
   error: string | null
+  setupError: string | null
   isAuthenticated: boolean
   signIn: () => Promise<void>
-  hardLogOut: () => Promise<void>
-  softLogOut: () => Promise<void>
-  inviteFailures: InviteFailure[]
-  clearInviteFailures: () => void
+  signOutUser: () => Promise<void>
 }
 
 // -----------------
@@ -84,7 +250,7 @@ export function useAuth(): UseAuthReturn {
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [inviteFailures, setInviteFailures] = useState<InviteFailure[]>([])
+  const [setupError, setSetupError] = useState<string | null>(null)
 
   // Observe auth state
   useEffect(() => {
@@ -94,85 +260,24 @@ export function useAuth(): UseAuthReturn {
 
       const unsub = onAuthStateChanged(auth, async (u) => {
         if (cancelled) return
-        try {
-          if (u) {
-            // 1) Ensure user doc exists
-            await ensureUserInFirestore(u)
 
-            // 2) Read any stored invite/workspace context captured on arrival
-            const stored = await getInviteContext()
-            const inviteId = stored?.inviteId ?? null
-            const workspaceId = stored?.workspaceId ?? null
+        // Reset setup error on auth state change
+        setSetupError(null)
 
-            if (inviteId || workspaceId) {
-              // 3a) Claim targeted invite
-              const r = await claimInviteForContext(db, u, { inviteId, workspaceId })
-              console.log("claimInviteForContext result: ", r)
-              if (r.ok) {
-                await setActiveWorkspaceForUser(db, u.uid, r.workspaceId, {
-                  alsoDefaultIfMissing: true
-                })
-                setInviteFailures([])
+        if (u) {
+          // Run setup with retry logic
+          const result = await setupWithRetry(u)
 
-                // Track successful invite acceptance
-                if (inviteId) {
-                  track.inviteAccepted(inviteId, r.workspaceId, u.uid)
-                }
-
-                await clearInviteContext() // success → forget the context
-
-                // Clear URL hash params to prevent re-capture on logout/login
-                const hash = window.location.hash || ""
-                const qIndex = hash.indexOf("?")
-                if (qIndex >= 0) {
-                  const baseHash = hash.slice(0, qIndex) // Keep "#polartask"
-                  window.location.hash = baseHash
-                  console.log("[PolarTask] useAuth: Cleared URL hash params after successful claim")
-                }
-              } else {
-                // 3b) Show a single failure and log it
-                  const failure: InviteFailure = {
-                    inviteId: inviteId ?? "unknown",
-                    code: r.code,
-                    message: r.message,
-                    workspaceId: workspaceId ?? null,
-                    expectedEmail: (r as any)?.expectedEmail ?? null,
-                    inviterEmail: (r as any)?.inviterEmail ?? null
-                  }
-                  setInviteFailures([failure])
-                  await logInviteFailure(db, u.uid, failure)
-
-                  // Track invite failure
-                  if (inviteId) {
-                    track.inviteFailed(inviteId, r.code, workspaceId ?? undefined)
-                  }
-
-                  // IMPORTANT:
-                  // Keep the invite context for MISMATCH so the user can re-auth with the right account.
-                  // Clear it for all other failures to avoid loops.
-                  if (r.code !== "INVITE_EMAIL_MISMATCH") {
-                    await clearInviteContext()
-                  }
-              }
-            } else {
-              // 4) No targeted link → ensure personal workspace
-              const workspaceId = await ensurePrimaryWorkspace(db, u)
-              setInviteFailures([])
-
-              // Track workspace creation if it's a new workspace (first-time user)
-              // We can't track inside ensurePrimaryWorkspace as it's a utility function
-              // This will only fire for new users as existing users return early
-            }
-          } else {
-            // Signed out → clear any residual errors
-            setInviteFailures([])
+          if (!result.success) {
+            // Setup failed after all retries
+            // Still set user so they can access help/support
+            setSetupError(result.error || 'Setup failed')
+            console.error(`[PT] Setup failed at ${result.step}: ${result.error}`)
           }
-        } catch (e) {
-          console.error("[PT] post-signin setup failed:", e)
-        } finally {
-          setUser(u)
-          setLoading(false)
         }
+
+        setUser(u)
+        setLoading(false)
       })
 
       if (cancelled) return
@@ -184,9 +289,10 @@ export function useAuth(): UseAuthReturn {
     }
   }, [])
 
-  // Sign in/out helpers
+  // Sign in helper
   const signIn = useCallback(async () => {
     setError(null)
+    setSetupError(null)
     try {
       const res = await chrome.runtime.sendMessage({ type: "PT_GOOGLE_OAUTH" })
       if (!res?.ok) throw new Error(res?.error || "OAuth failed")
@@ -202,20 +308,12 @@ export function useAuth(): UseAuthReturn {
     }
   }, [])
 
-  const hardLogOut = useCallback(async () => {
+  // Sign out helper
+  const signOutUser = useCallback(async () => {
     setError(null)
+    setSetupError(null)
     await signOut(auth)
-    await clearInviteContext()
   }, [])
-
-  const softLogOut = useCallback(async () => {
-    setError(null)
-    await signOut(auth)
-    // Clear redirect flag so user can navigate freely on re-login
-    await clearRedirectCompleted()
-  }, [])
-
-  const clearInviteFailures = useCallback(() => setInviteFailures([]), [])
 
   const isAuthenticated = useMemo(() => !!user, [user])
 
@@ -223,11 +321,9 @@ export function useAuth(): UseAuthReturn {
     user,
     loading,
     error,
+    setupError,
     isAuthenticated,
     signIn,
-    softLogOut,
-    hardLogOut,
-    inviteFailures,
-    clearInviteFailures
+    signOutUser
   }
 }

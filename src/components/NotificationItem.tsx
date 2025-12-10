@@ -205,6 +205,15 @@ export function NotificationItem({
             <span className="font-medium text-slate-900">{notification.taskTitle}</span>
           </>
         )
+      case "task_description_mentioned":
+        return (
+          <>
+            <AtSign className="inline w-3.5 h-3.5 text-indigo-600 mr-1 -mt-0.5" />
+            <span className="font-medium text-slate-900">{actor}</span>
+            {" mentioned you in the description of "}
+            <span className="font-medium text-slate-900">{notification.taskTitle}</span>
+          </>
+        )
       case "task_comment_edited":
         return (
           <>

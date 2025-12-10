@@ -1,16 +1,28 @@
-import { useState } from "react"
+import { useState, useEffect } from "react"
 import { Drawer } from "./Drawer"
 import AccountSection from "./settings/AccountSection"
 import WorkspaceGeneralSection from "./settings/WorkspaceGeneralSection"
 import PeopleManagementSection from "./settings/PeopleManagementSection"
 import NotificationsSection from "./settings/NotificationsSection"
 import BillingSection from "./settings/BillingSection"
+import BoardsSection from "./settings/BoardsSection"
 import { useUser } from "~/hooks/useUser"
 import { useCurrentUserRole } from "~/hooks/useCurrentUserRole"
+import { useProjects } from "~/hooks/useProjects"
+import { useWorkspace } from "~/hooks/useWorkspace"
+import { LayoutGrid, ChevronRight } from "lucide-react"
+import type { WorkspaceWithRole } from "~/hooks/useWorkspaces"
 
 type SettingsDrawerProps = {
   open: boolean
   onClose: () => void
+  // Workspace management props
+  workspaces: WorkspaceWithRole[]
+  activeWorkspaceId: string | null
+  onWorkspaceChange: (workspaceId: string) => void
+  onAddWorkspace: () => void
+  onEditWorkspace: (workspace: { id: string; name: string }) => void
+  onDeleteWorkspace: (workspace: { id: string; name: string }) => void
 }
 
 type TabId = "account" | "workspace" | "people" | "notifications" | "billing"
@@ -77,12 +89,35 @@ const tabs: Tab[] = [
 
 /* ---------- Content Components ---------- */
 
-function AccountContent() {
+type AccountContentProps = {
+  workspaces: WorkspaceWithRole[]
+  activeWorkspaceId: string | null
+  onWorkspaceChange: (workspaceId: string) => void
+  onAddWorkspace: () => void
+  onEditWorkspace: (workspace: { id: string; name: string }) => void
+  onDeleteWorkspace: (workspace: { id: string; name: string }) => void
+}
+
+function AccountContent({
+  workspaces,
+  activeWorkspaceId,
+  onWorkspaceChange,
+  onAddWorkspace,
+  onEditWorkspace,
+  onDeleteWorkspace
+}: AccountContentProps) {
   return (
     <div className="max-w-2xl">
       <h2 className="text-lg font-semibold text-slate-900 mb-6">Account</h2>
       <div className="rounded-2xl border border-slate-200 bg-white p-6">
-        <AccountSection />
+        <AccountSection
+          workspaces={workspaces}
+          activeWorkspaceId={activeWorkspaceId}
+          onWorkspaceChange={onWorkspaceChange}
+          onAddWorkspace={onAddWorkspace}
+          onEditWorkspace={onEditWorkspace}
+          onDeleteWorkspace={onDeleteWorkspace}
+        />
       </div>
     </div>
   )
@@ -124,21 +159,84 @@ function BillingContent() {
   )
 }
 
-export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
+type BoardsContentProps = {
+  boardId: string | null
+  boardName: string | null
+  onBoardDeleted: () => void
+}
+
+function BoardsContent({ boardId, boardName, onBoardDeleted }: BoardsContentProps) {
+  return (
+    <div className="max-w-2xl">
+      <h2 className="text-lg font-semibold text-slate-900 mb-6">
+        {boardName ? `Board: ${boardName.charAt(0).toUpperCase() + boardName.slice(1)}` : "Boards"}
+      </h2>
+      <BoardsSection boardId={boardId} onBoardDeleted={onBoardDeleted} />
+    </div>
+  )
+}
+
+export default function SettingsDrawer({
+  open,
+  onClose,
+  workspaces,
+  activeWorkspaceId,
+  onWorkspaceChange,
+  onAddWorkspace,
+  onEditWorkspace,
+  onDeleteWorkspace
+}: SettingsDrawerProps) {
   const [activeTab, setActiveTab] = useState<TabId>("account")
+  const [selectedBoardId, setSelectedBoardId] = useState<string | null>(null)
+  const [boardsExpanded, setBoardsExpanded] = useState(false)
   const { userDoc } = useUser()
-  const { role } = useCurrentUserRole(userDoc?.activeWorkspaceId, userDoc?.uid)
+  const { role } = useCurrentUserRole(userDoc?.activeWorkspaceId, userDoc?.uid, userDoc?.boardOnlyAccess)
+  const { projects: boards } = useProjects(userDoc?.activeWorkspaceId)
+  const { workspace } = useWorkspace(userDoc?.activeWorkspaceId)
 
   // Check if user is admin or owner
   const isAdminOrOwner = role === "admin" || role === "owner"
 
-  // Filter tabs based on role - only show workspace, people, and billing to admins/owners
+  // Check if workspace is expired
+  const isExpired = workspace?.plan === "expired"
+
+  // Force billing tab when workspace is expired
+  useEffect(() => {
+    if (isExpired && activeTab !== "billing") {
+      setActiveTab("billing")
+      setSelectedBoardId(null)
+    }
+  }, [isExpired, activeTab])
+
+  // Sort boards alphabetically
+  const sortedBoards = [...boards].sort((a, b) => a.name.localeCompare(b.name))
+
+  // Get selected board name
+  const selectedBoard = sortedBoards.find(b => b.id === selectedBoardId)
+
+  // Filter tabs based on role and workspace status
+  // When expired: only show billing tab
+  // Otherwise: only show workspace, people, and billing to admins/owners
   const availableTabs = tabs.filter(tab => {
+    if (isExpired) {
+      return tab.id === "billing"
+    }
     if (tab.id === "workspace" || tab.id === "people" || tab.id === "billing") {
       return isAdminOrOwner
     }
     return true
   })
+
+  // Handle board selection
+  const handleBoardSelect = (boardId: string) => {
+    setSelectedBoardId(boardId)
+    setActiveTab("account") // Clear active tab to show board content
+  }
+
+  // Handle board deleted
+  const handleBoardDeleted = () => {
+    setSelectedBoardId(null)
+  }
 
   return (
     <Drawer
@@ -163,9 +261,12 @@ export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
                   .map((tab) => (
                     <button
                       key={tab.id}
-                      onClick={() => setActiveTab(tab.id)}
+                      onClick={() => {
+                        setActiveTab(tab.id)
+                        setSelectedBoardId(null) // Clear board selection
+                      }}
                       className={`w-full flex items-center gap-2 px-3 py-2 text-sm rounded-lg transition-colors ${
-                        activeTab === tab.id
+                        activeTab === tab.id && !selectedBoardId
                           ? "bg-indigo-100 text-indigo-700 font-medium"
                           : "text-slate-700 hover:bg-slate-100"
                       }`}
@@ -194,9 +295,12 @@ export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
                   .map((tab) => (
                     <button
                       key={tab.id}
-                      onClick={() => setActiveTab(tab.id)}
+                      onClick={() => {
+                        setActiveTab(tab.id)
+                        setSelectedBoardId(null) // Clear board selection
+                      }}
                       className={`w-full flex items-center gap-2 px-3 py-2 text-sm rounded-lg transition-colors ${
-                        activeTab === tab.id
+                        activeTab === tab.id && !selectedBoardId
                           ? "bg-indigo-100 text-indigo-700 font-medium"
                           : "text-slate-700 hover:bg-slate-100"
                       }`}
@@ -211,6 +315,51 @@ export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
                   ))}
               </nav>
             </div>
+
+            {/* Boards Section - Admin/Owner only, hidden when expired */}
+            {isAdminOrOwner && !isExpired && sortedBoards.length > 0 && (
+              <div className="mt-6">
+                {/* Collapsible header */}
+                <button
+                  onClick={() => setBoardsExpanded(!boardsExpanded)}
+                  className="w-full px-6 mb-2 flex items-center gap-1.5 hover:opacity-80 transition-opacity"
+                >
+                  <ChevronRight
+                    className={`w-3 h-3 text-slate-400 transition-transform duration-150 ${
+                      boardsExpanded ? "rotate-90" : ""
+                    }`}
+                  />
+                  <h4 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                    BOARDS
+                  </h4>
+                  <span className="text-xs text-slate-400 ml-1">({sortedBoards.length})</span>
+                </button>
+
+                {/* Collapsible board list */}
+                {boardsExpanded && (
+                  <nav className="space-y-1 px-3 max-h-[250px] overflow-y-auto scrollbar-thin scrollbar-thumb-slate-300 scrollbar-track-transparent">
+                    {sortedBoards.map((board) => (
+                      <button
+                        key={board.id}
+                        onClick={() => handleBoardSelect(board.id)}
+                        className={`w-full flex items-center gap-2 px-3 py-2 text-sm rounded-lg transition-colors ${
+                          selectedBoardId === board.id
+                            ? "bg-indigo-100 text-indigo-700 font-medium"
+                            : "text-slate-700 hover:bg-slate-100"
+                        }`}
+                        style={{
+                          transitionDuration: "var(--motion-d1)",
+                          transitionTimingFunction: "var(--ease-standard)"
+                        }}
+                      >
+                        <LayoutGrid className="w-4 h-4" />
+                        <span className="truncate">{board.name.charAt(0).toUpperCase() + board.name.slice(1)}</span>
+                      </button>
+                    ))}
+                  </nav>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -218,11 +367,31 @@ export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
         <div className="flex-1 flex flex-col min-w-0 bg-white overflow-hidden">
           {/* Content */}
           <div className="flex-1 overflow-y-auto p-6">
-            {activeTab === "account" && <AccountContent />}
-            {activeTab === "workspace" && isAdminOrOwner && <WorkspaceContent />}
-            {activeTab === "people" && isAdminOrOwner && <PeopleContent />}
-            {activeTab === "notifications" && <NotificationsContent />}
-            {activeTab === "billing" && isAdminOrOwner && <BillingContent />}
+            {/* Show board content when a board is selected */}
+            {selectedBoardId ? (
+              <BoardsContent
+                boardId={selectedBoardId}
+                boardName={selectedBoard?.name || null}
+                onBoardDeleted={handleBoardDeleted}
+              />
+            ) : (
+              <>
+                {activeTab === "account" && (
+                  <AccountContent
+                    workspaces={workspaces}
+                    activeWorkspaceId={activeWorkspaceId}
+                    onWorkspaceChange={onWorkspaceChange}
+                    onAddWorkspace={onAddWorkspace}
+                    onEditWorkspace={onEditWorkspace}
+                    onDeleteWorkspace={onDeleteWorkspace}
+                  />
+                )}
+                {activeTab === "workspace" && isAdminOrOwner && <WorkspaceContent />}
+                {activeTab === "people" && isAdminOrOwner && <PeopleContent />}
+                {activeTab === "notifications" && <NotificationsContent />}
+                {activeTab === "billing" && <BillingContent />}
+              </>
+            )}
           </div>
         </div>
       </div>

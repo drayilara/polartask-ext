@@ -5,6 +5,7 @@ import type { StatusDefinition } from "~/utils/db"
 import { useUser } from "~/hooks/useUser"
 import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
 import { useProjects } from "~/hooks/useProjects"
+import { getTagColor } from "~/utils/tagColors"
 
 // Helper function to format dates as DD/MM/YYYY
 function formatDate(date: Date): string {
@@ -175,16 +176,35 @@ export default function ActiveFilterBadges({ filterControls, statuses = [], onSa
           </Chip>
         )}
 
-        {/* Tag Filter Chip */}
-        {filters.tagFilter.length > 0 && (
-          <Chip
-            onRemove={() => {
-              filters.tagFilter.forEach((tag) => filterControls.toggleTag(tag))
-            }}
-          >
-            {filters.tagFilter.join(", ")}
-          </Chip>
-        )}
+        {/* Tag Filter Chips - Individual colored badges */}
+        {filters.tagFilter.map((tagName) => {
+          const color = getTagColor(tagName)
+          return (
+            <span
+              key={tagName}
+              className="inline-flex items-center gap-1 rounded-full text-[11px] px-2 py-1 border whitespace-nowrap animate-[chip-in_120ms_cubic-bezier(0.34,1.56,0.64,1)_both]"
+              style={{
+                backgroundColor: color.bgHex,
+                color: color.textHex,
+                borderColor: color.borderHex
+              }}
+            >
+              <span
+                className="w-2 h-2 rounded-full flex-shrink-0"
+                style={{ backgroundColor: color.hex }}
+              />
+              {tagName}
+              <button
+                onClick={() => filterControls.toggleTag(tagName)}
+                className="ml-0.5 grid place-items-center rounded-md p-0.5 hover:bg-white/60 active:scale-95 transition-transform duration-[120ms]"
+                style={{ color: color.textHex }}
+                aria-label="Remove"
+              >
+                ×
+              </button>
+            </span>
+          )
+        })}
 
         {/* Color Filter Chip */}
         {filters.colorFilter.length > 0 && (
@@ -236,6 +256,12 @@ export default function ActiveFilterBadges({ filterControls, statuses = [], onSa
         {filters.hasEmails !== null && (
           <Chip onRemove={() => filterControls.setHasEmails(null)}>
             Has Emails
+          </Chip>
+        )}
+
+        {filters.hasComments !== null && (
+          <Chip onRemove={() => filterControls.setHasComments(null)}>
+            Has Comments
           </Chip>
         )}
 

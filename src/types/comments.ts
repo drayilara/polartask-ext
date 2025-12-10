@@ -5,6 +5,13 @@ export type MentionData = {
   displayName: string
 }
 
+export type FileAttachment = {
+  url: string
+  name: string
+  size: number
+  type: string  // MIME type
+}
+
 export type CommentDoc = {
   id: string
   taskId: string
@@ -12,6 +19,8 @@ export type CommentDoc = {
   workspaceId: string
   content: string
   mentions: MentionData[] // Array of mentioned users with IDs and display names
+  imageUrls?: string[] // Optional attached image URLs (Firebase Storage)
+  fileAttachments?: FileAttachment[] // Optional attached files (non-image)
   createdBy: string // User ID of comment creator
   createdByName: string // Display name of creator (fetched from Firestore users collection)
   createdByPhoto?: string // Photo URL of creator (fetched from Firestore users collection)
@@ -32,4 +41,13 @@ export type ParsedMention = {
   displayName: string
   startIndex: number
   endIndex: number
+}
+
+// Pending comment for task creation mode (before task exists)
+export type PendingComment = {
+  id: string           // Local temp ID for UI keying
+  content: string      // The comment text with @displayName format
+  mentions: MentionData[]  // Array of mentioned users
+  imageUrls?: string[] // Optional attached image URLs
+  fileAttachments?: FileAttachment[] // Optional attached files
 }

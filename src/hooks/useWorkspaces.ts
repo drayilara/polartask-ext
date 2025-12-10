@@ -6,6 +6,9 @@ import {
   query,
   where,
   doc,
+  updateDoc,
+  deleteDoc,
+  arrayRemove,
   type Unsubscribe
 } from "firebase/firestore"
 import { db } from "~/utils/firebase"
@@ -16,6 +19,35 @@ import {
   setActiveWorkspaceForUser as setActiveWorkspaceDb
 } from "~/utils/db"
 
+/**
+ * Clean up orphaned workspace references when a workspace no longer exists.
+ * This handles cases where:
+ * - Workspace was deleted but user's membership wasn't cleaned up
+ * - Partial deletion left orphaned references
+ */
+async function cleanupOrphanedWorkspaceReferences(userId: string, workspaceId: string): Promise<void> {
+  try {
+    // 1. Delete the flat membership record
+    const membershipId = `${workspaceId}_${userId}`
+    await deleteDoc(doc(db, "memberships", membershipId)).catch(() => {
+      // Ignore if doesn't exist
+    })
+
+    // 2. Remove workspaceId from user's workspaceIds array
+    const userRef = doc(db, "users", userId)
+    await updateDoc(userRef, {
+      workspaceIds: arrayRemove(workspaceId)
+    }).catch(() => {
+      // Ignore if user doc doesn't exist or field doesn't exist
+    })
+
+    console.log(`[useWorkspaces] Cleaned up orphaned references for workspace ${workspaceId}`)
+  } catch (err) {
+    // Log but don't throw - this is a best-effort cleanup
+    console.error(`[useWorkspaces] Error cleaning up orphaned references:`, err)
+  }
+}
+
 export type WorkspaceWithRole = {
   id: string
   name: string
@@ -23,6 +55,7 @@ export type WorkspaceWithRole = {
   createdAt: any
   updatedAt: any
   role: "owner" | "admin" | "member"
+  logoURL?: string
 }
 
 export type UseWorkspacesReturn = {
@@ -55,7 +88,7 @@ export function useWorkspaces(userId: string | null | undefined): UseWorkspacesR
 
     // Track membership data (role) separately from workspace data
     const membershipData = new Map<string, { role: "owner" | "admin" | "member" }>()
-    const workspaceData = new Map<string, { id: string; name: string; ownerUid: string; createdAt: any; updatedAt: any }>()
+    const workspaceData = new Map<string, { id: string; name: string; ownerUid: string; createdAt: any; updatedAt: any; logoURL?: string }>()
 
     const updateWorkspaces = () => {
       const combinedWorkspaces: WorkspaceWithRole[] = []
@@ -85,6 +118,13 @@ export function useWorkspaces(userId: string | null | undefined): UseWorkspacesR
           snapshot.docs.forEach((docSnap) => {
             const data = docSnap.data()
             const workspaceId = data.workspaceId
+
+            // Skip documents with missing workspaceId to prevent Firestore path errors
+            if (!workspaceId || typeof workspaceId !== 'string') {
+              console.warn('[useWorkspaces] Skipping membership with invalid workspaceId:', docSnap.id)
+              return
+            }
+
             currentWorkspaceIds.add(workspaceId)
 
             membershipData.set(workspaceId, {
@@ -103,10 +143,18 @@ export function useWorkspaces(userId: string | null | undefined): UseWorkspacesR
                       name: wsData?.name || "Untitled Workspace",
                       ownerUid: wsData?.ownerUid || "",
                       createdAt: wsData?.createdAt,
-                      updatedAt: wsData?.updatedAt
+                      updatedAt: wsData?.updatedAt,
+                      logoURL: wsData?.logoURL
                     })
                   } else {
+                    // Workspace doesn't exist - clean up orphaned references
+                    console.warn(`[useWorkspaces] Workspace ${workspaceId} not found, cleaning up orphaned references`)
                     workspaceData.delete(workspaceId)
+
+                    // Clean up orphaned membership and user references (fire and forget)
+                    cleanupOrphanedWorkspaceReferences(userId, workspaceId).catch((err) => {
+                      console.error(`[useWorkspaces] Failed to clean up orphaned references for ${workspaceId}:`, err)
+                    })
                   }
                   updateWorkspaces()
                 },

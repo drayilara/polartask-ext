@@ -72,6 +72,13 @@ export function useWorkspaceMembers(
           snapshot.docs.forEach((docSnap) => {
             const data = docSnap.data()
             const userId = data.userId
+
+            // Skip documents with missing userId to prevent Firestore path errors
+            if (!userId || typeof userId !== 'string') {
+              console.warn('[useWorkspaceMembers] Skipping member with invalid userId:', docSnap.id)
+              return
+            }
+
             currentUserIds.add(userId)
 
             memberBaseData.set(userId, {

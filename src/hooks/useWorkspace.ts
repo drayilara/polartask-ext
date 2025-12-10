@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react"
 import { doc, onSnapshot } from "firebase/firestore"
 import { db } from "~/utils/firebase"
-import { API_BASE_URL } from "~/constants/config"
 
 export type WorkspaceDoc = {
   id: string
@@ -30,15 +29,17 @@ export type UseWorkspaceReturn = {
 
 /**
  * Check if trial has expired and trigger marking as expired
- * Fire-and-forget call - Firestore listener will pick up changes
+ * Fire-and-forget call via background script - Firestore listener will pick up changes
  */
-async function checkTrialStatus(workspaceId: string) {
-  try {
-    await fetch(`${API_BASE_URL}/api/workspace/check-trial?workspaceId=${workspaceId}`)
-  } catch (error) {
-    // Silently fail - not critical if this check fails
-    console.warn('[useWorkspace] Trial check failed:', error)
-  }
+function checkTrialStatus(workspaceId: string) {
+  chrome.runtime.sendMessage(
+    { type: "CHECK_TRIAL", payload: { workspaceId } },
+    (response) => {
+      if (response?.ok === false) {
+        console.warn('[useWorkspace] Trial check failed:', response?.error)
+      }
+    }
+  )
 }
 
 export function useWorkspace(workspaceId: string | null | undefined): UseWorkspaceReturn {

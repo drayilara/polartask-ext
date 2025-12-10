@@ -1,12 +1,15 @@
 // TaskCard.tsx
 import { useState } from "react"
 import { useUser } from "~/hooks/useUser"
-import { useWorkspaceMembers } from "~/hooks/useWorkspaceMembers"
+import { useCombinedMembers } from "~/hooks/useCombinedMembers"
 import { useProjects } from "~/hooks/useProjects"
+import { useCombinedTags } from "~/hooks/useCombinedTags"
 import { useToast } from "~/hooks/useToast"
 import { moveTaskToProject } from "~/utils/db"
 import { db } from "~/utils/firebase"
 import { useShadowRoot } from "~/context/ShadowRootContext"
+import { getTagColorByHash } from "~/utils/tagColors"
+import RichTextDisplay from "./RichTextDisplay"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -65,13 +68,28 @@ const cardColorStyles: Record<string, string> = {
   orange: "bg-orange-50"
 }
 
+// Extract first image URL from HTML content
+function getFirstImageFromHtml(html: string | undefined | null): string | null {
+  if (!html) return null
+  const match = html.match(/<img[^>]+src=["']([^"']+)["']/)
+  return match ? match[1] : null
+}
+
 export default function TaskCard({ task, onClick, onDelete, onToggleComplete, onPointerDown, cardRef, isDragging = false, projectName, highlighted = false, isComplete, inReadOnlyMode, onTriggerReadOnlyModal }: TaskCardProps) {
   const { userDoc } = useUser()
-  const { members } = useWorkspaceMembers(userDoc?.activeWorkspaceId)
+  const { members } = useCombinedMembers(userDoc?.activeWorkspaceId, task.projectId)
   const { projects } = useProjects(userDoc?.activeWorkspaceId)
+  const { allTags } = useCombinedTags(userDoc?.activeWorkspaceId, task.projectId)
   const { showToast } = useToast()
   const shadowRoot = useShadowRoot()
   const priorityStyle = priorityStyles[migratePriority(task.priority)]
+
+  // Get color for a tag - check combined tags (workspace + project), then fallback to hash
+  const getTagColor = (tagName: string) => {
+    const normalized = tagName.toLowerCase().trim()
+    const found = allTags.find(t => t.name === normalized)
+    return found?.color || getTagColorByHash(normalized)
+  }
 
   // State for controlling "Move to" submenu
   const [moveToOpen, setMoveToOpen] = useState(false)
@@ -118,6 +136,22 @@ export default function TaskCard({ task, onClick, onDelete, onToggleComplete, on
 
   // Get card background color
   const cardBgColor = task.color ? cardColorStyles[task.color] || "bg-white" : "bg-white"
+
+  // Get first image from description for preview
+  const firstDescriptionImage = getFirstImageFromHtml(task.descriptionHtml)
+
+  // Get image assets (filter assets to only images, max 2)
+  const imageAssetUrls = (task.assets || [])
+    .filter(a => a.type.startsWith('image/'))
+    .slice(0, 2)
+    .map(a => a.url)
+
+  // Combine: description image first, then asset images, max 3 total
+  const previewImages: string[] = []
+  if (firstDescriptionImage) {
+    previewImages.push(firstDescriptionImage)
+  }
+  previewImages.push(...imageAssetUrls.slice(0, 3 - previewImages.length))
 
   const handleToggleComplete = (e: React.MouseEvent) => {
     e.stopPropagation()
@@ -259,17 +293,41 @@ export default function TaskCard({ task, onClick, onDelete, onToggleComplete, on
         </DropdownMenu>
       </div>
 
-      {/* Description preview */}
-      {task.description && (
-        <p className="text-[12px] text-slate-600 mb-3 line-clamp-2">{task.description}</p>
+      {/* Image previews (description + assets, max 3) */}
+      {previewImages.length > 0 && (
+        <div className={`mb-2 -mx-1 ${
+          previewImages.length === 1 ? '' :
+          previewImages.length === 2 ? 'grid grid-cols-2 gap-1' :
+          'grid grid-cols-3 gap-1'
+        }`}>
+          {previewImages.map((url, index) => (
+            <img
+              key={index}
+              src={url}
+              alt={`Preview ${index + 1}`}
+              className="w-full h-24 object-cover rounded-lg"
+            />
+          ))}
+        </div>
+      )}
+
+      {/* Description preview (text only, images handled above) */}
+      {(task.descriptionHtml || task.description) && (
+        <RichTextDisplay
+          html={task.descriptionHtml}
+          plainText={task.description}
+          className="text-[12px] text-slate-600 mb-3"
+          lineClamp={2}
+          stripImages={true}
+        />
       )}
 
       {/* Separator */}
       <div className="border-t border-dashed border-slate-300 mb-3" />
 
       {/* Consolidated Metadata Row */}
-      <div className="flex items-center justify-between text-[12px]">
-        <div className="flex items-center gap-2 flex-wrap">
+      <div className="flex items-center justify-between text-[12px] gap-3">
+        <div className="flex items-center gap-2 flex-wrap flex-1 min-w-0">
           {/* Priority badge */}
           <span className={`px-2 py-0.5 rounded-full text-[11px] ${priorityStyle.bg} ${priorityStyle.text} ring-1 ring-slate-200`}>
             {priorityStyle.label}
@@ -277,7 +335,7 @@ export default function TaskCard({ task, onClick, onDelete, onToggleComplete, on
 
           {/* End date */}
           {endDateStr && (
-            <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-slate-600">
+            <span className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2 py-0.5 text-sky-700">
               <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="1.6">
                 <rect x="4" y="5" width="16" height="15" rx="2" />
                 <path strokeLinecap="round" d="M8 3v4M16 3v4M4 9h16" />
@@ -297,20 +355,6 @@ export default function TaskCard({ task, onClick, onDelete, onToggleComplete, on
                 />
               </svg>
               {completedSubtasks}/{totalSubtasks}
-            </span>
-          )}
-
-          {/* Links */}
-          {task.links.length > 0 && (
-            <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-slate-600">
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"
-                />
-              </svg>
-              {task.links.length}
             </span>
           )}
 
@@ -334,25 +378,66 @@ export default function TaskCard({ task, onClick, onDelete, onToggleComplete, on
             </button>
           )}
 
-          {/* Tags counter */}
+          {/* Stacked tags (max 2 visible) */}
           {task.tags.length > 0 && (
+            <div className="flex items-center gap-1">
+              {task.tags.slice(0, 2).map((tag) => {
+                const color = getTagColor(tag)
+                return (
+                  <span
+                    key={tag}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] border"
+                    style={{
+                      backgroundColor: color.bgHex,
+                      color: color.textHex,
+                      borderColor: color.borderHex
+                    }}
+                  >
+                    <span
+                      className="w-2 h-2 rounded-full"
+                      style={{ backgroundColor: color.hex }}
+                    />
+                    {tag}
+                  </span>
+                )
+              })}
+              {task.tags.length > 2 && (
+                <span className="w-5 h-5 rounded-full bg-slate-100 text-slate-600 flex items-center justify-center text-[10px] font-medium ring-1 ring-slate-200">
+                  +{task.tags.length - 2}
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Attachments counter */}
+          {task.attachmentCount && task.attachmentCount > 0 && (
             <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-slate-600">
               <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="1.6">
                 <path
                   strokeLinecap="round"
                   strokeLinejoin="round"
-                  d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"
+                  d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13"
                 />
               </svg>
-              {task.tags.length} {task.tags.length === 1 ? 'tag' : 'tags'}
+              {task.attachmentCount}
+            </span>
+          )}
+
+          {/* Comment count */}
+          {task.commentCount && task.commentCount > 0 && (
+            <span className="inline-flex items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2 py-0.5 text-violet-700">
+              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="1.6">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
+              </svg>
+              {task.commentCount}
             </span>
           )}
         </div>
 
         {/* Assignees - right aligned */}
         {assigneeMembers.length > 0 && (
-          <div className="flex -space-x-2 ml-auto">
-            {assigneeMembers.slice(0, 3).map((member, idx) => (
+          <div className="flex -space-x-2 flex-shrink-0">
+            {assigneeMembers.slice(0, 2).map((member, idx) => (
               <div
                 key={idx}
                 className="relative"
@@ -362,18 +447,18 @@ export default function TaskCard({ task, onClick, onDelete, onToggleComplete, on
                   <img
                     src={member.photoURL}
                     alt={getFirstName(member)}
-                    className="w-6 h-6 rounded-full border-2 border-white object-cover ring-2 ring-slate-200"
+                    className="w-6 h-6 rounded-full border-2 border-white object-cover ring-1 ring-slate-200"
                   />
                 ) : (
-                  <div className="w-6 h-6 rounded-full bg-indigo-500 text-white flex items-center justify-center text-[11px] font-medium border-2 border-white ring-2 ring-slate-200">
+                  <div className="w-6 h-6 rounded-full bg-indigo-500 text-white flex items-center justify-center text-[11px] font-medium border-2 border-white ring-1 ring-slate-200">
                     {(member.displayName || member.email || "U").charAt(0).toUpperCase()}
                   </div>
                 )}
               </div>
             ))}
-            {assigneeMembers.length > 3 && (
-              <div className="w-6 h-6 rounded-full bg-slate-400 text-white flex items-center justify-center text-[11px] font-medium border-2 border-white ring-2 ring-slate-200">
-                +{assigneeMembers.length - 3}
+            {assigneeMembers.length > 2 && (
+              <div className="w-6 h-6 rounded-full bg-slate-100 text-slate-600 flex items-center justify-center text-[10px] font-medium border-2 border-white ring-1 ring-slate-200">
+                +{assigneeMembers.length - 2}
               </div>
             )}
           </div>

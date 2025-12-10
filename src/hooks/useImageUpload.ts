@@ -11,7 +11,22 @@ export type UseImageUploadReturn = {
   error: string | null
 }
 
-export function useImageUpload(): UseImageUploadReturn {
+type ImageUploadOptions = {
+  maxDimension?: number  // Max width/height for resize (default: 400)
+  maxSizeMB?: number     // Max file size in MB (default: 5)
+  skipResize?: boolean   // Skip resizing (default: false)
+}
+
+export function useImageUpload(options: ImageUploadOptions | number = {}): UseImageUploadReturn {
+  // Support legacy number parameter for backward compatibility
+  const opts: ImageUploadOptions = typeof options === 'number'
+    ? { maxDimension: options }
+    : options
+
+  const maxDimension = opts.maxDimension ?? 400
+  const maxSizeMB = opts.maxSizeMB ?? 5
+  const skipResize = opts.skipResize ?? false
+
   const [uploading, setUploading] = useState(false)
   const [progress, setProgress] = useState(0)
   const [error, setError] = useState<string | null>(null)
@@ -28,14 +43,14 @@ export function useImageUpload(): UseImageUploadReturn {
         throw new Error("Invalid file type. Please upload a JPG, PNG, or WebP image.")
       }
 
-      // Validate file size (5MB max)
-      const maxSize = 5 * 1024 * 1024 // 5MB in bytes
+      // Validate file size
+      const maxSize = maxSizeMB * 1024 * 1024
       if (file.size > maxSize) {
-        throw new Error("File too large. Maximum size is 5MB.")
+        throw new Error(`File too large. Maximum size is ${maxSizeMB}MB.`)
       }
 
-      // Resize and compress image
-      const resizedFile = await resizeImage(file, 400, 400)
+      // Resize and compress image (unless skipResize is true)
+      const resizedFile = skipResize ? file : await resizeImage(file, maxDimension, maxDimension)
 
       // Upload to Firebase Storage
       const storageRef = ref(storage, path)
