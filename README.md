@@ -4,8 +4,7 @@
 
 **Live:** [Chrome Web Store](https://chromewebstore.google.com/detail/polartask/mcfeeoofpneohdbgcohjpkbnbfceoand) · **Status:** Published
 
-<!-- Add a screenshot of the PolarTask board open inside Gmail here:
-![PolarTask inside Gmail](.github/polartask-gmail.png) -->
+![PolarTask running inside Gmail](.github/polartask-gmail.png)
 
 PolarTask mounts a full React application into Gmail's own layout. Click **PolarTask** in the Gmail sidebar and a workspace of projects, kanban columns, and tasks takes over the main pane — without navigating away from email. The engineering is in doing that cleanly: injecting UI into an app you don't control, keeping secrets out of a client bundle, and syncing a team in real time.
 
